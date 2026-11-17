@@ -100,14 +100,14 @@ def test_me_uses_active_subscription_plan(client, login_as, session_factory):
     from app.models import UserSubscription
 
     _add_plan(session_factory, "Free", 100 * 1024**2)
-    plus = _add_plan(session_factory, "Plus", 100 * 1024**3)
+    plus = _add_plan(session_factory, "Plus", 20 * 1024**3)
     login_as(uid="p1")
     user_id = uuid.UUID(client.get("/me").json()["id"])
     with session_factory() as db:
         db.add(UserSubscription(user_id=user_id, plan_id=plus, status="active"))
         db.commit()
     body = client.get("/me").json()
-    assert (body["plan_name"], body["storage_limit"]) == ("Plus", 100 * 1024**3)
+    assert (body["plan_name"], body["storage_limit"]) == ("Plus", 20 * 1024**3)
 
 
 def test_me_ignores_expired_and_cancelled_subscriptions(client, login_as, session_factory):
@@ -116,7 +116,7 @@ def test_me_ignores_expired_and_cancelled_subscriptions(client, login_as, sessio
     from app.models import UserSubscription
 
     _add_plan(session_factory, "Free", 100 * 1024**2)
-    plus = _add_plan(session_factory, "Plus", 100 * 1024**3)
+    plus = _add_plan(session_factory, "Plus", 20 * 1024**3)
     login_as(uid="p1")
     user_id = uuid.UUID(client.get("/me").json()["id"])
     now = datetime.now(timezone.utc)
@@ -128,3 +128,58 @@ def test_me_ignores_expired_and_cancelled_subscriptions(client, login_as, sessio
         ))
         db.commit()
     assert client.get("/me").json()["plan_name"] == "Free"
+
+
+# --- Deneme için plan değiştirme (POST /me/plan) -------------------------------------------------
+
+
+def test_switch_to_plus_and_back_to_free(client, login_as, session_factory):
+    _add_plan(session_factory, "Free", 100 * 1024**2)
+    _add_plan(session_factory, "Plus", 20 * 1024**3)
+    login_as(uid="p1")
+    body = client.post("/me/plan", json={"plan": "Plus"}).json()
+    assert (body["plan_name"], body["storage_limit"], body["max_file_size"]) == ("Plus", 20 * 1024**3, 2 * 1024**3)
+    assert (body["cloud_summary"], body["summary_limit"]) == (True, None)
+    assert client.get("/me").json()["plan_name"] == "Plus"
+
+    body = client.post("/me/plan", json={"plan": "Free"}).json()
+    assert (body["plan_name"], body["storage_limit"], body["max_file_size"]) == ("Free", 100 * 1024**2, 10 * 1024**2)
+    assert (body["cloud_summary"], body["summary_limit"]) == (False, 3)
+
+
+def test_switching_to_plus_twice_keeps_a_single_active_subscription(client, login_as, session_factory):
+    from app.models import UserSubscription
+
+    _add_plan(session_factory, "Plus", 20 * 1024**3)
+    login_as(uid="p1")
+    client.post("/me/plan", json={"plan": "Plus"})
+    client.post("/me/plan", json={"plan": "Plus"})
+    client.post("/me/plan", json={"plan": "Free"})
+    client.post("/me/plan", json={"plan": "Plus"})
+    with session_factory() as db:
+        subs = db.query(UserSubscription).all()
+        assert sorted(s.status for s in subs) == ["active", "cancelled"]
+        active = next(s for s in subs if s.status == "active")
+        assert active.end_date is not None  # deneme aboneliği süreli (30 gün)
+
+
+def test_plan_switch_is_per_user(client, login_as, session_factory):
+    _add_plan(session_factory, "Plus", 20 * 1024**3)
+    login_as(uid="p1")
+    client.post("/me/plan", json={"plan": "Plus"})
+    login_as(uid="p2")
+    assert client.get("/me").json()["plan_name"] == "Free"
+
+
+def test_plan_switch_errors(client, login_as, monkeypatch):
+    from app.config import settings
+
+    login_as(uid="p1")
+    assert client.post("/me/plan", json={"plan": "Plus"}).status_code == 404  # Plus satırı yok
+    assert client.post("/me/plan", json={"plan": "Gold"}).status_code == 422
+    monkeypatch.setattr(settings, "plan_switch_enabled", False)
+    assert client.post("/me/plan", json={"plan": "Free"}).status_code == 403
+
+
+def test_plan_switch_requires_login(client):
+    assert client.post("/me/plan", json={"plan": "Plus"}).status_code == 401

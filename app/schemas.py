@@ -2,6 +2,7 @@ import re
 import unicodedata
 import uuid
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -36,6 +37,15 @@ class MeOut(UserOut):
     storage_limit: int
     max_file_size: int  # tek bir dosyanın en büyük boyutu (bayt)
     trash_retention_days: int  # çöpteki öğelerin kalıcı silinmeden önce kaç gün bekleyeceği
+    summary_count: int = 0  # kullanıcının tamamlanmış yapay zeka özeti sayısı
+    summary_limit: int | None = None  # plana göre en çok kaç dosya özetlenebilir; None: sınırsız (Plus)
+    cloud_summary: bool = False  # bulutta (sunucudaki yapay zekayla) özetleyebilir mi (Plus)
+
+
+class PlanChange(BaseModel):
+    """POST /me/plan gövdesi (deneme için plan değiştirme)."""
+
+    plan: Literal["Free", "Plus"]
 
 
 class MeUpdate(BaseModel):
@@ -252,12 +262,15 @@ class SummaryOut(BaseModel):
 
 
 class SummarizeIn(BaseModel):
-    """Bulutta özetleme isteği (POST /files/{id}/summary). Gövde isteğe bağlıdır; parola yalnızca parolalı PDF/DOCX
-    içindir, bu istek süresince bellekte kalır, kaydedilmez ve günlüğe yazılmaz."""
+    """Bulutta özetleme isteği (POST /files/{id}/summary). Gövde isteğe bağlıdır; parola yalnızca parolalı PDF/Word
+    (DOCX, DOC) içindir, bu istek süresince bellekte kalır, kaydedilmez ve günlüğe yazılmaz."""
 
     password: str | None = Field(default=None, max_length=256, repr=False)
     # Özet PDF'inin şablonu (summary_pdf.TEMPLATES kimliği); bilinmiyorsa/boşsa varsayılan kullanılır.
     template: str | None = Field(default=None, max_length=32)
+    # Yalnızca süren işe katıl (uygulama yeniden açılınca): kayıtlı özet ya da süren iş yoksa yeni özetleme başlatılmaz,
+    # 404 döner (`detail.code`: no_running_summary).
+    join_only: bool = False
 
 
 class SummaryIn(BaseModel):

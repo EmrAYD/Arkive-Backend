@@ -174,11 +174,12 @@ def test_provider_payment_id_unique(db):
 # --- AI sonuçları ------------------------------------------------------------
 
 
-def test_ai_result_stores_json_and_survives_its_source_file(db):
+def test_ai_result_stores_the_model_and_survives_its_source_file(db):
     f = make_file(db, make_user(db))
-    db.add(AIResult(file_id=f.id, status="done", content_hash="h1", result={"etiketler": ["fatura", "2026"]}))
+    db.add(AIResult(file_id=f.id, status="done", content_hash="h1", model="gemma3-1b (telefonda)"))
     db.commit()
-    assert db.query(AIResult).one().result == {"etiketler": ["fatura", "2026"]}
+    assert db.query(AIResult).one().model == "gemma3-1b (telefonda)"
+    assert not hasattr(AIResult, "result")  # özetin metni sonuç dosyasındadır
     db.delete(f)
     db.commit()
     # Kaynak dosya silinince kayıt kalır, yalnızca file_id boşalır (aynı içerik yeniden yüklenince eşleşsin diye).

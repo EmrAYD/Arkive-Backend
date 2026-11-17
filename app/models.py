@@ -5,7 +5,6 @@ from datetime import datetime
 from decimal import Decimal
 
 from sqlalchemy import (
-    JSON,
     BigInteger,
     Boolean,
     CheckConstraint,
@@ -22,7 +21,6 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, aliased, column_property, mapped_column
 
 from app.db import Base
@@ -266,7 +264,8 @@ class AIResult(Base):
     """ER diyagramındaki AI-Results tablosu: bir dosya için üretilen yapay zekâ sonucu.
 
     file_id, sonucun üretildiği kaynak dosyadır; kaynak dosya kalıcı silinince boşalır (SET NULL), kayıt ve sonuç dosyası
-    kalır: aynı içerikle (content_hash) yeniden yüklenen dosya hazır özetle gelir. folder_id, sonucun gösterileceği klasördür.
+    kalır: aynı içerikle (content_hash) yeniden yüklenen dosya hazır özetle gelir. Sonucun hangi klasörde durduğu sonuç
+    dosyasının (result_file_id) kendi klasörüdür; ayrıca tutulmaz.
     """
 
     __tablename__ = "ai_results"
@@ -278,17 +277,15 @@ class AIResult(Base):
     # Kaynak dosyanın içerik özeti (files.content_hash kopyası). Kaynak silinse de kayıt buradan eşleşir: aynı dosya tekrar
     # yüklenince yeniden özetlenmez. Sahibi, file_id ya da result_file_id dosyasının kullanıcısıdır.
     content_hash: Mapped[str | None] = mapped_column(String(64), index=True)
-    folder_id: Mapped[uuid.UUID | None] = mapped_column(
-        ForeignKey("folders.id", ondelete="CASCADE"), index=True
-    )
     # Sonucun dosya olarak kaydedildiği yer (özetlerde "<ad> - özet.pdf"). Bu dosya KALICI silinince (çöp kutusundan da)
     # satır kendiliğinden silinir ve kaynak dosya yeniden özetlenebilir; çöpteyken özet geçerli sayılır.
     result_file_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("files.id", ondelete="CASCADE"), index=True
     )
     status: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending")
-    # PostgreSQL'de JSONB, SQLite'ta JSON olarak saklanır.
-    result: Mapped[dict | None] = mapped_column(JSON().with_variant(JSONB(), "postgresql"))
+    # Özeti üreten model ("Qwen3.5-4B" gibi; telefonda üretilenlerde "... (telefonda)"). Özetin metni burada tutulmaz:
+    # sonuç dosyasındadır (result_file_id), gerektiğinde oradan okunur.
+    model: Mapped[str | None] = mapped_column(String(200))
     date: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

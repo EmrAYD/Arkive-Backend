@@ -1,6 +1,8 @@
 import asyncio
+import functools
 import logging
 import threading
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -14,8 +16,15 @@ from app.config import settings
 from app.db import get_db
 from app.models import AIResult, File, FolderLocation, User
 from app.naming import unique_file_name
-from app.plans import current_plan, max_file_size
-from app import ai_results, summarize
+from app.plans import (
+    PLUS_REQUIRED_MESSAGE,
+    cloud_summary_allowed,
+    current_plan,
+    max_file_size,
+    summary_limit,
+    summary_limit_message,
+)
+from app import ai_results, summarize, summary_jobs
 from app import trash as trash_logic
 from app.routers.folders import get_owned_folder
 from app.schemas import (
@@ -310,13 +319,15 @@ def download_url(
     )
 
 
-def _summary_out(row: AIResult) -> SummaryOut:
-    data = row.result or {}
+def _summary_out(db: Session, storage: Storage | None, row: AIResult, text: str | None = None) -> SummaryOut:
+    """Özet yanıtı. [text]: az önce üretilen özetin metni; verilmezse sonuç dosyasından okunur (veritabanında yalnızca
+    model tutulur). Özetin telefonda mı bulutta mı üretildiği modelin adından, kısaltılıp kısaltılmadığı metinden çıkar."""
+    summary = text if text is not None else ai_results.summary_text(db, storage, row)
     return SummaryOut(
-        summary=data.get("summary", ""),
-        source=data.get("source", "cloud"),
-        model=data.get("model"),
-        truncated=bool(data.get("truncated", False)),
+        summary=summary,
+        source=ai_results.source_of(row.model),
+        model=ai_results.display_model(row.model),
+        truncated=summarize.TRUNCATED_NOTE.strip() in summary,
         result_file_id=row.result_file_id,
         created_at=row.date,
     )
@@ -371,20 +382,20 @@ def _store_summary(
     user: User,
     file: File,
     text: str,
-    origin: str,
     model: str | None,
     storage: Storage,
-    truncated: bool = False,
-    ai_row: AIResult | None = None,
+    ai_row: AIResult,
     template: str | None = None,
     pdf: bytes | None = None,
 ) -> AIResult:
-    """Özeti `ai_results` tablosuna yazar ve "AI Sonuçlarım" sayfasına PDF dosyası olarak da koyar. [pdf]: telefonun
-    ürettiği hazır PDF (yoksa sunucu üretir)."""
+    """Özeti "AI Sonuçlarım" sayfasına PDF dosyası olarak koyar ve `ai_results` kaydını tamamlar. [pdf]: telefonun
+    ürettiği hazır PDF (yoksa sunucu üretir). Özetin metni yalnızca bu dosyada durur: dosya yazılamazsa kayıt "başarısız"
+    olur ve 503 döner (özet kaybolmasın diye istemci yeniden dener)."""
     result_file = ai_results.save_summary_file(db, user, storage, file, text, template, pdf)
-    return ai_results.finish(
-        db, file, summary=text, origin=origin, model=model, result_file=result_file, truncated=truncated, row=ai_row
-    )
+    if result_file is None:
+        ai_results.fail(db, ai_row)
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Özet kaydedilemedi (depolama hatası). Tekrar deneyin.")
+    return ai_results.finish(db, file, model=model, result_file=result_file, row=ai_row)
 
 
 @router.get("/{file_id}/summary", response_model=SummaryOut)
@@ -392,13 +403,21 @@ def get_summary(
     file_id: uuid.UUID,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    storage: Storage = Depends(get_storage),
 ) -> SummaryOut:
-    """Dosyanın kayıtlı özeti (yoksa 404). Aynı içerikli bir kopyanın özeti de bu dosyanın özetidir."""
+    """Dosyanın kayıtlı özeti (yoksa 404). Aynı içerikli bir kopyanın özeti de bu dosyanın özetidir. Metin, özetin
+    sonuç dosyasından okunur."""
     file = _get_owned_file(db, user, file_id, include_trashed=True)
     row = ai_results.find_summary(db, user, file.content_hash)
     if row is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Bu dosyanın özeti yok")
-    return _summary_out(row)
+    return _summary_out(db, storage, row)
+
+
+def _plan_error(code: str, message: str) -> HTTPException:
+    """Planın izin vermediği özetleme: 402, `detail` {code, message}. Uygulama bunu görünce Plus tanıtımını açar.
+    [code]: plus_required (bulut özeti Plus'a özel) / summary_limit (ücretsiz plandaki özet sınırı doldu)."""
+    return HTTPException(status.HTTP_402_PAYMENT_REQUIRED, {"code": code, "message": message})
 
 
 def _summary_http_error(e: summarize.SummaryError) -> HTTPException:
@@ -423,59 +442,117 @@ async def summarize_file(
     Uygulama bunu dosya telefonda özetlenemeyecek kadar büyük/uzun olduğunda ya da ayar "Bulut" olduğunda çağırır.
     Dosya sunucuya yeniden yüklenmez; backend onu doğrudan depolamadan okur.
 
-    Parolalı PDF/DOCX için gövdede `password` verilir; parola dosyayı bellekte açmak için kullanılır, saklanmaz.
+    Bulut özeti Plus planına özeldir: ücretsiz plandaki kullanıcıya 402 döner (`detail.code`: plus_required).
+
+    Parolalı PDF/Word (DOCX, DOC) için gövdede `password` verilir; parola dosyayı bellekte açmak için kullanılır, saklanmaz.
     Parola gerekiyorsa ve yoksa ya da yanlışsa 423 döner (`detail.code`: password_required / password_invalid).
 
-    İstemci bağlantıyı keserse (uygulamada özetleme iptal edilirse) özetleme hemen durur: yeni LLM çağrısı başlatılmaz,
-    süren çağrı kesilir ve model sunucusu üretimi bırakır. Kayıt "başarısız" olur; sonraki istek yeniden özetler.
+    Özetleme istemcinin bağlantısından bağımsız bir iş olarak çalışır ([app.summary_jobs]): uygulama arka plana alınır
+    ya da kapatılırsa (bağlantı koparsa) iş sürer ve sonuç kaydedilir. Aynı dosya için yeniden gelen istek yeni iş
+    başlatmaz, süren işe katılıp sonucunu bekler; uygulama yeniden bağlanınca böyle sonuca ulaşır (`join_only`: yalnızca
+    katıl, süren iş ya da kayıtlı özet yoksa 404). Özetlemeyi yalnızca `POST /files/{id}/summary/cancel` durdurur.
     """
-    cancel = threading.Event()
-
-    async def watch_disconnect() -> None:
-        while not cancel.is_set():
-            if await request.is_disconnected():
-                cancel.set()
-                return
-            await asyncio.sleep(0.5)
-
-    watcher = asyncio.create_task(watch_disconnect())
-    try:
-        return await run_in_threadpool(_summarize_file, file_id, body, user, db, storage, cancel)
-    finally:
-        cancel.set()  # iş bitti (ya da düştü): gözcü de dursun
-        watcher.cancel()
+    requested_at = time.monotonic()
+    job_or_out = await run_in_threadpool(_start_cloud_summary, file_id, body, user, db, storage, requested_at)
+    if isinstance(job_or_out, SummaryOut):
+        return job_or_out
+    job = job_or_out
+    while not job.done.is_set():
+        if await request.is_disconnected():
+            # İstemci gitti (uygulama arka planda/kapalı): iş sürer, yanıtı okuyan olmadığı için beklemeyi bırakırız.
+            raise HTTPException(499, "İstemci ayrıldı; özetleme sunucuda sürüyor.")
+        await asyncio.to_thread(job.done.wait, 0.5)  # iş biter bitmez döner; en geç yarım saniyede bağlantı yoklanır
+    return job.outcome()
 
 
-def _summarize_file(
-    file_id: uuid.UUID, body: SummarizeIn | None, user: User, db: Session, storage: Storage, cancel: threading.Event
-) -> SummaryOut:
+def _start_cloud_summary(
+    file_id: uuid.UUID,
+    body: SummarizeIn | None,
+    user: User,
+    db: Session,
+    storage: Storage,
+    requested_at: float,
+) -> SummaryOut | summary_jobs.Job:
+    """Özet isteğini hazırlar: kayıtlı özet varsa onu, aynı içerik için süren bir iş varsa onu, yoksa yeni başlatılan
+    işi döndürür. Plan, parola ve dosya hataları burada (iş başlamadan) HTTP hatası olarak döner."""
     file = _summarizable_file(db, user, file_id)
+    plan_name, _ = current_plan(db, user)
+    if not cloud_summary_allowed(plan_name):
+        raise _plan_error("plus_required", PLUS_REQUIRED_MESSAGE)
     existing, data = _cached_summary(db, user, file, storage, need_llm=True)
     if existing is not None:
-        return _summary_out(existing)
+        return _summary_out(db, storage, existing)
+    running = summary_jobs.running(user.id, file.content_hash)
+    if running is not None:
+        return running  # uygulama yeniden bağlandı (ya da aynı içerikli kopya): süren işin sonucu beklenir
+    if body is not None and body.join_only:
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND,
+            {"code": "no_running_summary", "message": "Bu dosya için süren bir özetleme yok."},
+        )
+    if summary_jobs.cancel_requested(user.id, file.id, since=requested_at):
+        raise HTTPException(499, "Özetleme iptal edildi.")  # "Durdur", iş başlamadan geldi
     # Parolalı dosya özetleme kaydı açılmadan çözülür: parola eksik/yanlışsa "başarısız" satırı oluşmaz.
     try:
         data = summarize.unlock(data, file.name, file.mime_type, body.password if body else None)
     except summarize.SummaryError as e:
         raise _summary_http_error(e)
     ai_row = ai_results.begin(db, file)  # ai_results: durum "processing"
-    try:
-        extracted = summarize.extract(data, file.name, file.mime_type)
-        with summarize.cancellable(cancel):
-            text = summarize.summarize(extracted)
-    except summarize.SummaryError as e:
-        ai_results.fail(db, ai_row, e.message)
-        raise _summary_http_error(e)
-    except summarize.Cancelled:
-        ai_results.fail(db, ai_row, "Özetleme iptal edildi.")
-        raise HTTPException(499, "Özetleme iptal edildi.")  # istemci gitti; yanıtı okuyan olmaz
-    if extracted.truncated:
-        text += summarize.TRUNCATED_NOTE
-    row = _store_summary(
-        db, user, file, text, "cloud", settings.llm_model, storage, truncated=extracted.truncated, ai_row=ai_row,
-        template=body.template if body else None,
+    work = functools.partial(
+        _run_cloud_summary,
+        db.get_bind(), storage, user.id, file.id, ai_row.id, data, body.template if body else None,
     )
-    return _summary_out(row)
+    return summary_jobs.start((user.id, file.content_hash), work)
+
+
+def _run_cloud_summary(
+    bind,
+    storage: Storage,
+    user_id: uuid.UUID,
+    file_id: uuid.UUID,
+    row_id: uuid.UUID,
+    data: bytes,
+    template: str | None,
+    cancel: threading.Event,
+) -> SummaryOut:
+    """Özetleme işinin kendisi (ayrı iş parçacığında, kendi veritabanı oturumuyla: isteğin oturumu istek bitince
+    kapanır). Sonuç kaydedilir; iptal edilir ya da başarısız olursa kayıt "başarısız" olur."""
+    with Session(bind=bind, autoflush=False, expire_on_commit=False) as db:
+        user = db.get(User, user_id)
+        file = db.get(File, file_id)
+        ai_row = db.get(AIResult, row_id)
+        if user is None or file is None or ai_row is None:
+            if ai_row is not None:
+                ai_results.fail(db, ai_row)
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Dosya bulunamadı")
+        try:
+            extracted = summarize.extract(data, file.name, file.mime_type)
+            with summarize.cancellable(cancel):
+                text = summarize.summarize(extracted)
+        except summarize.SummaryError as e:
+            ai_results.fail(db, ai_row)
+            raise _summary_http_error(e)
+        except summarize.Cancelled:
+            ai_results.fail(db, ai_row)
+            raise HTTPException(499, "Özetleme iptal edildi.")
+        if extracted.truncated:
+            text += summarize.TRUNCATED_NOTE
+        row = _store_summary(db, user, file, text, settings.llm_model, storage, ai_row, template=template)
+        return _summary_out(db, storage, row, text)
+
+
+@router.post("/{file_id}/summary/cancel", status_code=status.HTTP_204_NO_CONTENT)
+def cancel_summary(
+    file_id: uuid.UUID,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Response:
+    """Dosyanın süren bulut özetlemesini durdurur ("Durdur"). Süren çağrı kesilir, model sunucusu üretimi bırakır ve
+    kayıt "başarısız" olur; dosya sonra yeniden özetlenebilir. Süren iş yoksa (bitmiş ya da hiç başlamamış) bir şey
+    değişmez; iş henüz başlamadıysa (dosya okunuyorsa) başlamaz."""
+    file = _get_owned_file(db, user, file_id, include_trashed=True)
+    summary_jobs.request_cancel(user.id, file.id, file.content_hash)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.put("/{file_id}/summary", response_model=SummaryOut)
@@ -487,14 +564,21 @@ def save_local_summary(
     storage: Storage = Depends(get_storage),
 ) -> SummaryOut:
     """Telefonda üretilen özeti kaydeder (özet sunucuya gitmeden önce telefonda yapılmıştır). Dosyanın zaten özeti
-    varsa mevcut özet korunur ve o döner."""
+    varsa mevcut özet korunur ve o döner.
+
+    Ücretsiz planda en çok 3 dosyanın özeti olabilir; sınır doluysa yeni özet kaydedilmez, 402 döner
+    (`detail.code`: summary_limit)."""
     file = _summarizable_file(db, user, file_id)
     existing, _ = _cached_summary(db, user, file, storage)
     if existing is not None:
-        return _summary_out(existing)
+        return _summary_out(db, storage, existing)
+    plan_name, _ = current_plan(db, user)
+    limit = summary_limit(plan_name)
+    if limit is not None and ai_results.count_summaries(db, user) >= limit:
+        raise _plan_error("summary_limit", summary_limit_message(limit))
     ai_row = ai_results.begin(db, file)
     row = _store_summary(
-        db, user, file, body.summary, "local", body.model, storage, ai_row=ai_row, template=body.template,
-        pdf=ai_results.client_pdf(body.pdf_base64),
+        db, user, file, body.summary, ai_results.local_model_name(body.model), storage, ai_row,
+        template=body.template, pdf=ai_results.client_pdf(body.pdf_base64),
     )
-    return _summary_out(row)
+    return _summary_out(db, storage, row, body.summary)

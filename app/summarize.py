@@ -1,6 +1,6 @@
 """Dosya özetleme (bulut): dosyadan metin çıkarır ve yapılandırılmış LLM'e özetletir.
 
-Yalnızca metin tabanlı dosyalar desteklenir (düz metin, PDF, DOCX). Model görsel de okuyabiliyorsa (Qwen2.5-VL gibi,
+Yalnızca metin tabanlı dosyalar desteklenir (düz metin, PDF, Word: DOCX ve eski DOC). Model görsel de okuyabiliyorsa (Qwen2.5-VL gibi,
 ayar: LLM_VISION) görsel ağırlıklı ya da taranmış PDF'lerin sayfaları resme çevrilip metinle birlikte modele verilir.
 Model yalnızca metin okuyorsa ve PDF'te metin yoksa [SummaryError] (422) döner.
 
@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 
 import httpx
 
-from app import codeblocks
+from app import codeblocks, legacy_doc
 from app.config import settings
 
 log = logging.getLogger(__name__)
@@ -51,6 +51,9 @@ MERGE_CHARS = 16_000
 
 _TEXT_EXT = {"txt", "md", "markdown", "csv", "tsv", "json", "xml", "yaml", "yml", "log", "ini", "conf", "html", "htm"}
 _DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+# Word belgeleri tek tür sayılır ("docx"): hem .docx hem eski .doc. Uygulamadaki AiPolicy ile aynı olmalı.
+_WORD_MIMES = {_DOCX_MIME, "application/msword", "application/vnd.ms-word"}
+_WORD_EXT = {"docx", "doc", "dot"}
 
 SYSTEM_PROMPT = (
     "Sen bir belge özetleme asistanısın. Kullanıcının verdiği belgeyi Türkçe, açık ve doğru biçimde özetlersin. "
@@ -64,7 +67,7 @@ SYSTEM_PROMPT = (
 )
 
 
-UNSUPPORTED_MESSAGE = "Bu dosya türü özetlenemiyor. Metin, PDF ve DOCX dosyaları özetlenebilir."
+UNSUPPORTED_MESSAGE = "Bu dosya türü özetlenemiyor. Metin, PDF ve Word (DOCX, DOC) dosyaları özetlenebilir."
 
 TRUNCATED_NOTE = "\n\n(Dosya çok uzun olduğu için yalnızca ilk bölümü özetlendi.)"
 
@@ -107,7 +110,7 @@ def _check_cancelled() -> None:
 
 
 def enabled_kinds() -> set[str]:
-    """Ayarda (SUMMARY_FILE_KINDS) açık olan türler: text, pdf, docx."""
+    """Ayarda (SUMMARY_FILE_KINDS) açık olan türler: text, pdf, docx ("docx" eski .doc'u da kapsar)."""
     return {k.strip().lower() for k in settings.summary_file_kinds.split(",") if k.strip()}
 
 
@@ -117,7 +120,7 @@ def kind_of(name: str, mime_type: str | None) -> str | None:
     ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
     if mime == "application/pdf" or ext == "pdf":
         kind = "pdf"
-    elif mime == _DOCX_MIME or ext == "docx":
+    elif mime in _WORD_MIMES or ext in _WORD_EXT:
         kind = "docx"
     elif mime.startswith("text/") or ext in _TEXT_EXT:
         kind = "text"
@@ -150,21 +153,30 @@ class Extracted:
     page_images: list[bytes] = field(default_factory=list)
 
 
+# PDF'ler PyMuPDF ile okunur: metin çıkarma, sayfayı resme çevirme ve parolalı PDF'i bellekte açma. Bozuk bir PDF
+# PyMuPDF'te FileDataError (RuntimeError'dan türer) ya da ValueError verir; ikisi de "bozuk dosya" (422) sayılır.
+_PDF_ERRORS = (RuntimeError, ValueError)
+
+# PyMuPDF madde işaretini çoğu zaman ayrı bir satıra koyar ("●" ve altında maddenin metni); işaret maddeyle birleştirilir.
+_LONE_BULLET = re.compile(r"^([●•▪◦○·■□➢►✓–-])[ \t]*\n(?=\S)", re.MULTILINE)
+
+
+def _open_pdf(data: bytes):
+    import pymupdf
+
+    return pymupdf.open(stream=data, filetype="pdf")
+
+
+def _page_text(page) -> str:
+    return _LONE_BULLET.sub(r"\1 ", page.get_text()).strip()
+
+
 def _count_page_images(page) -> int:
-    """Sayfadaki resim nesnelerinin sayısı (çözmeden; yalnızca kaynak sözlüğüne bakar)."""
+    """Sayfanın kullandığı resim sayısı (resimleri çözmeden; sayfanın kaynak listesine bakar)."""
     try:
-        xobjects = page["/Resources"]["/XObject"]
-    except (KeyError, TypeError, ValueError):
+        return len(page.get_images(full=False))
+    except _PDF_ERRORS:
         return 0
-    count = 0
-    try:
-        for ref in xobjects.get_object().values():
-            obj = ref.get_object()
-            if obj.get("/Subtype") == "/Image":
-                count += 1
-    except (AttributeError, TypeError, ValueError):
-        pass
-    return count
 
 
 def _is_visual(words: int, pages: int, images: int) -> bool:
@@ -178,71 +190,66 @@ def _is_visual(words: int, pages: int, images: int) -> bool:
     return scanned or (many_images and pages <= settings.vision_max_pages)
 
 
-def _render_pages(data: bytes, count: int) -> list[bytes]:
-    """PDF'in ilk [count] sayfasını JPEG olarak çizer."""
-    import pypdfium2 as pdfium
+def _render_pages(doc, count: int) -> list[bytes]:
+    """Açık PDF'in ilk [count] sayfasını JPEG olarak çizer."""
+    import pymupdf
+    from PIL import Image
 
-    pdf = pdfium.PdfDocument(data)
-    try:
-        out: list[bytes] = []
-        for i in range(min(count, len(pdf))):
-            page = pdf[i]
-            try:
-                image = page.render(scale=settings.vision_render_scale).to_pil().convert("RGB")
-            finally:
-                page.close()
-            buf = io.BytesIO()
-            image.save(buf, "JPEG", quality=80)
-            out.append(buf.getvalue())
-        return out
-    finally:
-        pdf.close()
+    scale = settings.vision_render_scale
+    out: list[bytes] = []
+    for i in range(min(count, doc.page_count)):
+        pix = doc[i].get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
+        image = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+        buf = io.BytesIO()
+        image.save(buf, "JPEG", quality=80)
+        out.append(buf.getvalue())
+    return out
 
 
 def _pdf_extract(data: bytes) -> Extracted:
-    from pypdf import PdfReader
-    from pypdf.errors import PyPdfError
-
     try:
-        reader = PdfReader(io.BytesIO(data))
-        if reader.is_encrypted:
-            raise SummaryError(422, "Şifreli PDF özetlenemez.")
-        pages = list(reader.pages)
-        page_texts: list[str] = []
-        images = 0
-        total = 0
-        for page in pages:
-            text = (page.extract_text() or "").strip()
-            page_texts.append(text)
-            total += len(text)
-            images += _count_page_images(page)
-    except SummaryError:
-        raise
-    except (PyPdfError, ValueError, KeyError, OSError) as e:
+        doc = _open_pdf(data)
+    except _PDF_ERRORS as e:
         raise SummaryError(422, "PDF okunamadı (bozuk olabilir).") from e
-
-    text = "\n".join(page_texts)
-    words = len(text.split())
-    if settings.llm_vision and _is_visual(words, len(pages), images):
-        keep = settings.vision_max_pages
+    try:
+        if doc.needs_pass:
+            raise SummaryError(422, "Şifreli PDF özetlenemez.")
         try:
-            rendered = _render_pages(data, keep)
-        except Exception as e:  # pdfium çeşitli hatalar verebilir; bozuk dosya gibi davran
-            log.warning("PDF sayfaları çizilemedi: %s", e)
-            raise SummaryError(422, "PDF sayfaları okunamadı (bozuk olabilir).") from e
-        return Extracted(
-            text=text,
-            truncated=len(pages) > keep,
-            page_texts=page_texts[: len(rendered)],
-            page_images=rendered,
-        )
-    return Extracted(text=text)
+            page_texts: list[str] = []
+            images = 0
+            for page in doc:
+                page_texts.append(_page_text(page))
+                images += _count_page_images(page)
+        except _PDF_ERRORS as e:
+            raise SummaryError(422, "PDF okunamadı (bozuk olabilir).") from e
+
+        pages = doc.page_count
+        text = "\n".join(page_texts)
+        words = len(text.split())
+        if settings.llm_vision and _is_visual(words, pages, images):
+            keep = settings.vision_max_pages
+            try:
+                rendered = _render_pages(doc, keep)
+            except Exception as e:  # noqa: BLE001  (çizim çeşitli hatalar verebilir; bozuk dosya gibi davran)
+                log.warning("PDF sayfaları çizilemedi: %s", e)
+                raise SummaryError(422, "PDF sayfaları okunamadı (bozuk olabilir).") from e
+            return Extracted(
+                text=text,
+                truncated=pages > keep,
+                page_texts=page_texts[: len(rendered)],
+                page_images=rendered,
+            )
+        return Extracted(text=text)
+    finally:
+        doc.close()
 
 
 PASSWORD_REQUIRED = "Dosya parolalı. Özetlemek için parolayı girin."
 PASSWORD_INVALID = "Parola yanlış."
+UNSUPPORTED_DOC_ENCRYPTION = "Bu parolalı .doc dosyasının şifreleme yöntemi desteklenmiyor."
+BROKEN_DOC_ENCRYPTION = "Şifreli .doc dosyası okunamadı (bozuk olabilir ya da şifreleme yöntemi desteklenmiyor)."
 
-# Parolalı (şifreli) .docx zip değil, bu imzayla başlayan eski OLE kapsayıcısıdır.
+# Parolalı (şifreli) .docx zip değil, bu imzayla başlayan eski OLE kapsayıcısıdır. Eski .doc da aynı kapsayıcıdadır.
 _OLE_MAGIC = bytes.fromhex("D0CF11E0A1B11AE1")
 
 
@@ -253,7 +260,7 @@ def _password_error(password: str | None) -> SummaryError:
 
 
 def unlock(data: bytes, name: str, mime_type: str | None, password: str | None) -> bytes:
-    """Parolalı PDF/DOCX'in parolasız içeriğini verir (bellekte; ne parola ne çözülmüş içerik saklanır).
+    """Parolalı PDF/Word'ün parolasız içeriğini verir (bellekte; ne parola ne çözülmüş içerik saklanır).
 
     Dosya parolalı değilse [data] aynen döner ([password] yok sayılır). Parola gerekiyorsa ve verilmediyse ya da
     yanlışsa 423 (`password_required` / `password_invalid`). Yalnızca sahip parolası olan (açmak için parola
@@ -267,30 +274,35 @@ def unlock(data: bytes, name: str, mime_type: str | None, password: str | None) 
 
 
 def _unlock_pdf(data: bytes, password: str | None) -> bytes:
-    from pypdf import PdfReader, PdfWriter
-    from pypdf.errors import PyPdfError
+    """Açmak için parola isteyen PDF'i parolayla açıp şifresiz bir kopyasını verir (bellekte). Yalnızca sahip parolası
+    olan (kopyalama/yazdırma kısıtlı ama parolasız açılan) PDF'ler olduğu gibi döner; onlar zaten okunabilir."""
+    import pymupdf
 
     try:
-        reader = PdfReader(io.BytesIO(data))
-        if not reader.is_encrypted:
-            return data
-        if not reader.decrypt(password or ""):
-            raise _password_error(password)
-        writer = PdfWriter(clone_from=reader)  # şifresiz kopya: sonraki adımlar (metin, sayfa görüntüsü) onu okur
-        out = io.BytesIO()
-        writer.write(out)
-        return out.getvalue()
-    except SummaryError:
-        raise
-    except (PyPdfError, ValueError, KeyError, OSError, NotImplementedError) as e:
+        doc = _open_pdf(data)
+    except _PDF_ERRORS as e:
         raise SummaryError(422, "PDF okunamadı (bozuk olabilir).") from e
+    try:
+        if not doc.needs_pass:
+            return data
+        if not doc.authenticate(password or ""):
+            raise _password_error(password)
+        # Şifresiz kopya: sonraki adımlar (metin, sayfa görüntüsü) onu okur.
+        return doc.tobytes(encryption=pymupdf.PDF_ENCRYPT_NONE)
+    except _PDF_ERRORS as e:
+        raise SummaryError(422, "PDF okunamadı (bozuk olabilir).") from e
+    finally:
+        doc.close()
 
 
 def _unlock_docx(data: bytes, password: str | None) -> bytes:
+    """Parolalı .docx (zip, OLE'ye sarılmış) ve parolalı eski .doc (RC4 / RC4 CryptoAPI); ikisi de bellekte çözülür."""
     if not data.startswith(_OLE_MAGIC):
         return data
+    if legacy_doc.is_word_document(data):
+        return _unlock_legacy_doc(data, password)
     import msoffcrypto
-    from msoffcrypto.exceptions import DecryptionError, FileFormatError, InvalidKeyError
+    from msoffcrypto.exceptions import FileFormatError, InvalidKeyError
 
     try:
         office = msoffcrypto.OfficeFile(io.BytesIO(data))
@@ -307,9 +319,41 @@ def _unlock_docx(data: bytes, password: str | None) -> bytes:
     except InvalidKeyError:
         raise _password_error(password) from None
     except FileFormatError:
-        return data  # şifreli değil (eski .doc gibi): sonraki adım "okunamadı" der
-    except (DecryptionError, ValueError, KeyError, OSError, NotImplementedError) as e:
+        return data  # Word dosyası değil ya da şifreli değil: sonraki adım "okunamadı" der
+    except Exception as e:  # noqa: BLE001 - bozuk dosyada kütüphane struct.error, IndexError... gibi her şeyi atabilir
+        log.info("Şifreli Word belgesi çözülemedi: %s", type(e).__name__)  # içerik/parola günlüğe yazılmaz
         raise SummaryError(422, "Şifreli Word belgesi okunamadı (bozuk ya da desteklenmeyen şifreleme).") from e
+
+
+def _unlock_legacy_doc(data: bytes, password: str | None) -> bytes:
+    """Eski .doc: şifresizse aynen döner. Parolalıysa (RC4 / RC4 CryptoAPI) bellekte çözülmüş [legacy_doc.DecryptedDoc]
+    döner. XOR gizleme ve Word 6/95 çözülemez; parola sorulmadan söylenir."""
+    try:
+        method = legacy_doc.encryption(data)
+    except legacy_doc.LegacyDocError as e:
+        raise SummaryError(422, "Word belgesi okunamadı (bozuk olabilir).") from e
+    if method is None:
+        return data
+    if method == "unsupported":
+        raise SummaryError(422, UNSUPPORTED_DOC_ENCRYPTION)
+    if not password:
+        raise _password_error(None)
+    try:
+        return legacy_doc.decrypt(data, password)
+    except legacy_doc.WrongPassword:
+        raise _password_error(password) from None
+    except legacy_doc.LegacyDocError as e:
+        raise SummaryError(422, BROKEN_DOC_ENCRYPTION) from e
+
+
+def _word_text(data: bytes) -> str:
+    """Word belgesinin metni: eski .doc (OLE) ya da .docx (zip). İçeriğe bakılır, uzantıya değil."""
+    if isinstance(data, legacy_doc.DecryptedDoc) or data.startswith(_OLE_MAGIC):
+        try:
+            return legacy_doc.extract_text(data)
+        except legacy_doc.LegacyDocError as e:
+            raise SummaryError(422, "Word belgesi okunamadı (bozuk olabilir ya da desteklenmeyen biçimde).") from e
+    return _docx_text(data)
 
 
 def _docx_text(data: bytes) -> str:
@@ -336,7 +380,7 @@ def extract(data: bytes, name: str, mime_type: str | None) -> Extracted:
         if result.page_images:  # görsel yolu: sayfa görüntüleri var, metin boş olabilir
             return result
     else:
-        result = Extracted(text=_docx_text(data) if kind == "docx" else _decode(data))
+        result = Extracted(text=_word_text(data) if kind == "docx" else _decode(data))
     text = re.sub(r"[ \t]+", " ", result.text)
     text = re.sub(r"\n{3,}", "\n\n", text).strip()
     if not text:

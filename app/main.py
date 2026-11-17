@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from app import ai_results
 from app.config import settings
 from app.db import SessionLocal
 from app.routers import files, folders, me, trash
@@ -31,8 +32,20 @@ async def _purge_loop() -> None:
         await asyncio.sleep(settings.trash_purge_interval_seconds)
 
 
+def fail_unfinished_summaries() -> int:
+    """Önceki süreçte yarım kalan bulut özetlerini "başarısız" yapar (işler bellekteydi; bkz. app.summary_jobs)."""
+    with SessionLocal() as db:
+        return ai_results.fail_unfinished(db)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    try:
+        unfinished = await asyncio.to_thread(fail_unfinished_summaries)
+        if unfinished:
+            log.info("Yarım kalan %d özet başarısız sayıldı (sunucu yeniden başladı)", unfinished)
+    except Exception:  # açılış bunun yüzünden durmasın
+        log.exception("Yarım kalan özetler işaretlenemedi")
     task = asyncio.create_task(_purge_loop())
     try:
         yield

@@ -42,7 +42,7 @@ class Settings(BaseSettings):
     # Model görsel de okuyabiliyorsa (Qwen3.5 gibi) true: görsel ağırlıklı/taranmış PDF'lerin sayfaları resim olarak
     # modele gönderilir. Metin-yalnızca bir modelde false yapın; o zaman yazısız PDF 422 döner.
     llm_vision: bool = True
-    # Özetlenebilen dosya türleri (virgülle): text, pdf, docx. Birini kapatmak için listeden çıkarın (ör. SUMMARY_FILE_KINDS=text).
+    # Özetlenebilen dosya türleri (virgülle): text, pdf, docx ("docx" hem .docx hem eski .doc dosyalarını kapsar). Birini kapatmak için listeden çıkarın (ör. SUMMARY_FILE_KINDS=text).
     summary_file_kinds: str = "text,pdf,docx"
     # Bir PDF'ten modele gönderilecek en çok sayfa, istek başına sayfa ve sayfanın çizim ölçeği (1.0 = 72 dpi).
     vision_max_pages: int = 12
@@ -51,6 +51,10 @@ class Settings(BaseSettings):
     # Özetlenecek dosyanın en büyük boyutu (bayt) ve çıkarılan metnin en çok karakteri (fazlası kesilir).
     summary_max_file_bytes: int = 25 * 1024 * 1024
     summary_max_chars: int = 200_000
+
+    # DENEME İÇİN: POST /me/plan ile ödeme almadan Plus'a geçmek ve Free'ye dönmek. Gerçek ödeme eklenince false yapın
+    # (PLAN_SWITCH_ENABLED=false); o zaman uç 403 döner.
+    plan_switch_enabled: bool = True
 
     # Çöp kutusunda süresi dolanları kalıcı silen arka plan görevinin çalışma aralığı (saniye).
     trash_purge_interval_seconds: int = 3600
