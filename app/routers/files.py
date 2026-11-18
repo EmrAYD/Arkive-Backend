@@ -24,7 +24,7 @@ from app.plans import (
     summary_limit,
     summary_limit_message,
 )
-from app import ai_results, summarize, summary_jobs
+from app import ai_results, i18n, summarize, summary_jobs
 from app import trash as trash_logic
 from app.routers.folders import get_owned_folder
 from app.schemas import (
@@ -327,7 +327,7 @@ def _summary_out(db: Session, storage: Storage | None, row: AIResult, text: str 
         summary=summary,
         source=ai_results.source_of(row.model),
         model=ai_results.display_model(row.model),
-        truncated=summarize.TRUNCATED_NOTE.strip() in summary,
+        truncated=any(note.strip() in summary for note in summarize.truncated_notes()),
         result_file_id=row.result_file_id,
         created_at=row.date,
     )
@@ -387,11 +387,12 @@ def _store_summary(
     ai_row: AIResult,
     template: str | None = None,
     pdf: bytes | None = None,
+    language: str = "tr",
 ) -> AIResult:
     """Özeti "AI Sonuçlarım" sayfasına PDF dosyası olarak koyar ve `ai_results` kaydını tamamlar. [pdf]: telefonun
     ürettiği hazır PDF (yoksa sunucu üretir). Özetin metni yalnızca bu dosyada durur: dosya yazılamazsa kayıt "başarısız"
     olur ve 503 döner (özet kaybolmasın diye istemci yeniden dener)."""
-    result_file = ai_results.save_summary_file(db, user, storage, file, text, template, pdf)
+    result_file = ai_results.save_summary_file(db, user, storage, file, text, template, pdf, language=language)
     if result_file is None:
         ai_results.fail(db, ai_row)
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Özet kaydedilemedi (depolama hatası). Tekrar deneyin.")
@@ -501,8 +502,14 @@ def _start_cloud_summary(
     work = functools.partial(
         _run_cloud_summary,
         db.get_bind(), storage, user.id, file.id, ai_row.id, data, body.template if body else None,
+        _summary_language(body.language if body else None),
     )
     return summary_jobs.start((user.id, file.content_hash), work)
+
+
+def _summary_language(requested: str | None) -> str:
+    """Özetin dili: istemcinin istediği ("tr" / "en"), yoksa isteğin dili (Accept-Language), o da yoksa Türkçe."""
+    return i18n.normalize(requested) or i18n.current()
 
 
 def _run_cloud_summary(
@@ -513,6 +520,7 @@ def _run_cloud_summary(
     row_id: uuid.UUID,
     data: bytes,
     template: str | None,
+    language: str,
     cancel: threading.Event,
 ) -> SummaryOut:
     """Özetleme işinin kendisi (ayrı iş parçacığında, kendi veritabanı oturumuyla: isteğin oturumu istek bitince
@@ -527,7 +535,7 @@ def _run_cloud_summary(
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Dosya bulunamadı")
         try:
             extracted = summarize.extract(data, file.name, file.mime_type)
-            with summarize.cancellable(cancel):
+            with summarize.cancellable(cancel), summarize.summary_language(language):
                 text = summarize.summarize(extracted)
         except summarize.SummaryError as e:
             ai_results.fail(db, ai_row)
@@ -536,8 +544,8 @@ def _run_cloud_summary(
             ai_results.fail(db, ai_row)
             raise HTTPException(499, "Özetleme iptal edildi.")
         if extracted.truncated:
-            text += summarize.TRUNCATED_NOTE
-        row = _store_summary(db, user, file, text, settings.llm_model, storage, ai_row, template=template)
+            text += summarize.truncated_note(language)
+        row = _store_summary(db, user, file, text, settings.llm_model, storage, ai_row, template=template, language=language)
         return _summary_out(db, storage, row, text)
 
 
@@ -580,5 +588,6 @@ def save_local_summary(
     row = _store_summary(
         db, user, file, body.summary, ai_results.local_model_name(body.model), storage, ai_row,
         template=body.template, pdf=ai_results.client_pdf(body.pdf_base64),
+        language=_summary_language(body.language),
     )
     return _summary_out(db, storage, row, body.summary)

@@ -12,6 +12,7 @@ import uuid
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app import i18n
 from app.models import File
 
 _MAX_LEN = 255  # files.name sütununun uzunluğu
@@ -78,7 +79,7 @@ def unique_file_name(
     n = 1
     while True:
         if restored:
-            suffix = " (geri yüklendi)" if n == 1 else f" (geri yüklendi {n})"
+            suffix = i18n.restored_suffix(n)  # isteğin dilinde: " (geri yüklendi)" / " (restored)"
         else:
             suffix = f" ({n})"
         candidate = _compose(stem, suffix, ext)

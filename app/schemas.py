@@ -271,6 +271,8 @@ class SummarizeIn(BaseModel):
     # Yalnızca süren işe katıl (uygulama yeniden açılınca): kayıtlı özet ya da süren iş yoksa yeni özetleme başlatılmaz,
     # 404 döner (`detail.code`: no_running_summary).
     join_only: bool = False
+    # Özetin yazılacağı dil ("tr" / "en"). Verilmezse isteğin dili (Accept-Language), o da yoksa Türkçe.
+    language: str | None = Field(default=None, max_length=8)
 
 
 class SummaryIn(BaseModel):
@@ -282,6 +284,8 @@ class SummaryIn(BaseModel):
     # Telefonun kendi ürettiği özet PDF'i (base64). Geçerliyse sunucu PDF üretmez, bunu olduğu gibi saklar; yoksa ya da
     # geçersizse özet metninden kendisi üretir. Üst sınır ~5 MB'lık PDF'e denk gelir.
     pdf_base64: str | None = Field(default=None, max_length=7_000_000, repr=False)
+    # Özetin dili ("tr" / "en"): sunucu PDF'i kendisi üretirse başlıkları ve sonuç dosyasının adı bu dilde olur.
+    language: str | None = Field(default=None, max_length=8)
 
     @field_validator("summary")
     @classmethod

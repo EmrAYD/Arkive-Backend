@@ -89,11 +89,35 @@ def _register_fonts() -> None:
         )
 
 
+# --- Özetin diline göre PDF metinleri ----------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Labels:
+    """PDF'in üst ve alt bilgisi ile sonuç dosyasının adındaki ek; özetin dilinde yazılır (telefondaki SummaryPdfWriter
+    ile aynı metinler)."""
+
+    title: str  # başlık: "Arkive ile özetlenmiştir"
+    source_prefix: str  # "Kaynak dosya:"
+    page: str  # sayfa numarası: "Sayfa {n}"
+    file_suffix: str  # sonuç dosyası: "notlar - özet.pdf"
+
+
+LABELS: dict[str, Labels] = {
+    "tr": Labels("Arkive ile özetlenmiştir", "Kaynak dosya:", "Sayfa {n}", "özet"),
+    "en": Labels("Summarized with Arkive", "Source file:", "Page {n}", "summary"),
+}
+
+
+def labels_for(language: str | None) -> Labels:
+    return LABELS.get(language or "tr", LABELS["tr"])
+
+
 # --- Özet metnini bloklara ayırma --------------------------------------------------------------------------
 
 _HEADING_HASH = re.compile(r"^#{1,6}\s*(.+?)\s*#*$")
 _HEADING_BOLD = re.compile(r"^\*\*(.+?)\*\*:?$")
-_SUMMARY_LABEL = re.compile(r"^(özet)\s*:\s*(.+)$", re.IGNORECASE)
+_SUMMARY_LABEL = re.compile(r"^(özet|summary)\s*:\s*(.+)$", re.IGNORECASE)
 _BULLET = re.compile(r"^[-*•]\s+(.+)$")
 _NUMBERED = re.compile(r"^(\d{1,3})[.)]\s+(.+)$")
 
@@ -102,8 +126,8 @@ def parse_blocks(summary: str) -> list[tuple[str, str, str]]:
     """Özet metnini (tür, metin, madde işareti) bloklarına ayırır. Tür: 'heading' | 'bullet' | 'paragraph' | 'code'.
     ``` işaretleri arasındaki satırlar, girinti ve satır sonları korunarak tek 'code' bloğu olur.
 
-    Hem uygulamanın telefonda ürettiği biçimi ("Özet: ...", "Önemli noktalar:", "- madde") hem de bulut modelinin
-    yazdığı Markdown benzeri metni (# başlık, **kalın başlık**, 1. madde) tanır."""
+    Hem uygulamanın telefonda ürettiği biçimi ("Özet: ...", "Önemli noktalar:", "- madde"; İngilizcede "Summary: ...",
+    "Key points:") hem de bulut modelinin yazdığı Markdown benzeri metni (# başlık, **kalın başlık**, 1. madde) tanır."""
     blocks: list[tuple[str, str, str]] = []
     paragraph: list[str] = []
 
@@ -138,7 +162,8 @@ def parse_blocks(summary: str) -> list[tuple[str, str, str]]:
             blocks.append(("heading", m.group(1).rstrip(":"), ""))
         elif m := _SUMMARY_LABEL.match(line):
             flush()
-            blocks.append(("heading", "Özet", ""))
+            # Başlık özetin kendi dilinde kalır: "Summary: ..." satırından "Summary" başlığı çıkar.
+            blocks.append(("heading", "Summary" if m.group(1).lower().startswith("s") else "Özet", ""))
             paragraph.append(m.group(2))
         elif m := _BULLET.match(line):
             flush()
@@ -193,9 +218,11 @@ def _inline(text: str) -> str:
 # --- PDF ---------------------------------------------------------------------------------------------------
 
 
-def render(source_name: str, summary: str, template_id: str | None = None) -> bytes:
-    """Özetin PDF'ini üretir. [source_name]: özetlenen dosyanın adı (başlığın altında yazılır)."""
+def render(source_name: str, summary: str, template_id: str | None = None, language: str = "tr") -> bytes:
+    """Özetin PDF'ini üretir. [source_name]: özetlenen dosyanın adı (başlığın altında yazılır). [language]: özetin dili;
+    üst bilgi ve sayfa numaraları bu dilde yazılır."""
     _register_fonts()
+    labels = labels_for(language)
     t = template_for(template_id)
     regular = "LibSerif" if t.family == "serif" else "LibSans"
     bold = regular + "-Bold"
@@ -230,7 +257,7 @@ def render(source_name: str, summary: str, template_id: str | None = None) -> by
     )
     code_chars = int((A4[0] - left - right - 12 - 8) / (0.6 * code_size))  # Liberation Mono: karakter = 0,6 em
 
-    story = [Paragraph("Arkive ile özetlenmiştir", title), Paragraph("Kaynak dosya: " + escape(source_name), subtitle)]
+    story = [Paragraph(labels.title, title), Paragraph(labels.source_prefix + " " + escape(source_name), subtitle)]
     if t.title_rule:
         story += [HRFlowable(width="100%", thickness=0.8, color=accent, spaceAfter=t.body_size * 0.6)]
     for kind, text, marker in parse_blocks(summary):
@@ -248,12 +275,12 @@ def render(source_name: str, summary: str, template_id: str | None = None) -> by
         canvas.saveState()
         canvas.setFont(regular, 9)
         canvas.setFillColor(Color(0.4, 0.4, 0.4))
-        canvas.drawCentredString(A4[0] / 2, bottom / 2, f"Sayfa {doc.page}")
+        canvas.drawCentredString(A4[0] / 2, bottom / 2, labels.page.format(n=doc.page))
         canvas.restoreState()
 
     out = io.BytesIO()
     SimpleDocTemplate(
         out, pagesize=A4, leftMargin=left, rightMargin=right, topMargin=top, bottomMargin=bottom,
-        title="Arkive ile özetlenmiştir - " + source_name, author="Arkive", creator="Arkive",
+        title=labels.title + " - " + source_name, author="Arkive", creator="Arkive",
     ).build(story, onFirstPage=page_number, onLaterPages=page_number)
     return out.getvalue()

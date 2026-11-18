@@ -71,6 +71,59 @@ UNSUPPORTED_MESSAGE = "Bu dosya türü özetlenemiyor. Metin, PDF ve Word (DOCX,
 
 TRUNCATED_NOTE = "\n\n(Dosya çok uzun olduğu için yalnızca ilk bölümü özetlendi.)"
 
+# ---- Özetin dili ----------------------------------------------------------------------------------------------------
+# Özet, istemcinin seçtiği dilde yazılır ("tr" / "en"); istemler (prompt) Türkçedir, hedef dil onlarda açıkça söylenir.
+# Dil, iptal bayrağı gibi bağlam değişkeniyle taşınır ([summary_language]); paralel çağrılar bağlamı kopyalar.
+_TRUNCATED_NOTES = {"tr": TRUNCATED_NOTE, "en": "\n\n(The file is very long, so only its first part was summarized.)"}
+# Özet metnindeki iki başlık: genel özet ve önemli noktalar (telefonun ürettiği özetle aynı biçim).
+_LABELS = {"tr": ("Özet:", "Önemli noktalar:"), "en": ("Summary:", "Key points:")}
+_LANGUAGE_WORDS = {"tr": "Türkçe", "en": "İngilizce"}
+_summary_language: contextvars.ContextVar[str] = contextvars.ContextVar("summary_language", default="tr")
+
+
+@contextmanager
+def summary_language(language: str | None) -> Iterator[None]:
+    """Bu blok içinde üretilen özet [language] dilinde yazılır (tanınmayan dil: Türkçe)."""
+    token = _summary_language.set(language if language in _LANGUAGE_WORDS else "tr")
+    try:
+        yield
+    finally:
+        _summary_language.reset(token)
+
+
+def current_summary_language() -> str:
+    return _summary_language.get()
+
+
+def truncated_note(language: str | None = None) -> str:
+    """Belgenin yalnızca ilk bölümü özetlendiğinde özetin sonuna eklenen not (özetin dilinde)."""
+    return _TRUNCATED_NOTES.get(language or current_summary_language(), TRUNCATED_NOTE)
+
+
+def truncated_notes() -> tuple[str, ...]:
+    """Bütün dillerdeki notlar (kayıtlı bir özetin kısaltılıp kısaltılmadığını anlamak için)."""
+    return tuple(_TRUNCATED_NOTES.values())
+
+
+def _labels() -> tuple[str, str]:
+    return _LABELS[current_summary_language()]
+
+
+def _in_language() -> str:
+    """İstemlerde hedef dil: "Türkçe" / "İngilizce"."""
+    return _LANGUAGE_WORDS[current_summary_language()]
+
+
+def _system_prompt() -> str:
+    if current_summary_language() == "tr":
+        return SYSTEM_PROMPT
+    summary, key = _labels()
+    return (
+        SYSTEM_PROMPT.replace("belgeyi Türkçe,", f"belgeyi {_in_language()},")
+        + f" Özetin tamamını (başlıklar ve maddeler dahil) {_in_language()} yaz; belge başka bir dilde olsa bile. "
+        f"Başlıklarda \"{summary}\" ve \"{key}\" kullan. Write the whole summary in English."
+    )
+
 
 class SummaryError(Exception):
     """İstemciye gösterilecek bir özetleme hatası. [status_code]: HTTP durum kodu. [code]: istemcinin ayırt etmesi
@@ -506,7 +559,7 @@ def _shape(code: str) -> str:
         "paragrafta olayları anlat, kişileri ilk geçtikleri yerde tanıt ve sonunda ne olduğunu belirt. Ders notu, sunum, "
         "makale ya da rapor ise sınava hazırlanan birine yazar gibi, konuları belgedeki sırayla \"## Konu adı\" "
         "başlıklarıyla anlat: her konunun altına tanımı, kuralları ve dikkat edilecek noktaları kısa maddelerle (\"- \" ile) "
-        "yaz; " + code + "hiçbir konuyu atlama. (3) \"Önemli noktalar:\" başlığı altında, belgeden akılda tutulması ve dikkat "
+        "yaz; " + code + f"hiçbir konuyu atlama. (3) \"{_labels()[1]}\" başlığı altında, belgeden akılda tutulması ve dikkat "
         "edilmesi gereken en önemli şeyleri madde madde yaz; her madde tek başına anlaşılsın. "
     )
 
@@ -524,13 +577,20 @@ def _part_rules(code: str) -> str:
     )
 
 
-_SHAPE = _shape(_CODE_FENCE)
+_SHAPE = _shape(_CODE_FENCE)  # Türkçe özet için (özetin diline göre olanı her çağrıda _shape ile kurulur)
 _PART_RULES = _part_rules(_CODE_FENCE)
-_MERGE_ASK = (
-    "Aşağıda uzun bir belgenin bölümlerinin, belgedeki sırayla yazılmış özetleri var. Bunlardan belgenin tamamı için tek "
-    "bir özet yaz. " + _SHAPE + "Yalnızca bölüm özetlerinde yazanları kullan; küçük ayrıntıları sıralama, tekrar edenleri "
-    "birleştir.\n\nBÖLÜM ÖZETLERİ:\n"
-)
+
+
+def _merge_ask_text() -> str:
+    """Bölüm özetlerinden tek özet yazdırma istemi (özetin diline göre başlıklarıyla)."""
+    return (
+        "Aşağıda uzun bir belgenin bölümlerinin, belgedeki sırayla yazılmış özetleri var. Bunlardan belgenin tamamı için "
+        f"tek bir {_in_language()} özet yaz. " + _shape(_CODE_FENCE) + "Yalnızca bölüm özetlerinde yazanları kullan; küçük "
+        "ayrıntıları sıralama, tekrar edenleri birleştir.\n\nBÖLÜM ÖZETLERİ:\n"
+    )
+
+
+_MERGE_ASK = _merge_ask_text()
 # Özetler tek isteğe sığmayacak kadar çoksa, yan yana gelen bölümler önce bu istekle daha kısa bir madde listesine indirilir.
 _GROUP_ASK = (
     "Aşağıda bir belgenin ardışık bölümlerinin özetleri var. Bunları sırayı koruyarak daha kısa tek bir özette birleştir "
@@ -567,11 +627,17 @@ _DOC_ASK = (
     "konusu) ve hangi konuları kapsadığını tek bir cümleyle, en çok 50 kelimeyle söyle. Başlıklarda olmayan hiçbir şey "
     "ekleme; madde, başlık ya da başka bir şey yazma.\n\nKONU BAŞLIKLARI:\n"
 )
-_KEY_ASK = (
-    "Aşağıda bir ders notunun bölümlerinin özetleri var. Bu belgeyi sınava hazırlanan biri için \"Önemli noktalar:\" "
-    "başlığıyla 6-8 kısa madde olarak (her madde en çok iki cümle) özetle: akılda tutulması gereken kurallar, birbirine karıştırılan kavramlar ve sık "
-    "yapılan hatalar. Her madde tek başına anlaşılsın; kod bloğu yazma.\n\nBÖLÜM ÖZETLERİ:\n"
-)
+def _key_ask_text() -> str:
+    """Ders notunun önemli noktalarını yazdırma istemi (özetin diline göre başlığıyla)."""
+    return (
+        f"Aşağıda bir ders notunun bölümlerinin özetleri var. Bu belgeyi sınava hazırlanan biri için {_in_language()} olarak "
+        f"\"{_labels()[1]}\" başlığıyla 6-8 kısa madde olarak (her madde en çok iki cümle) özetle: akılda tutulması gereken "
+        "kurallar, birbirine karıştırılan kavramlar ve sık yapılan hatalar. Her madde tek başına anlaşılsın; kod bloğu "
+        "yazma.\n\nBÖLÜM ÖZETLERİ:\n"
+    )
+
+
+_KEY_ASK = _key_ask_text()
 
 
 def _is_structured(texts: list[str]) -> bool:
@@ -628,15 +694,17 @@ def _merge_structured(items: list[tuple[str, str]]) -> str:
     outline = "\n\n".join(
         f"[{title}]\n{codeblocks.strip_marks(_CODE_BLOCK.sub('', text))}" for title, text in items
     )[:MERGE_CHARS]
+    summary_label, key_label = _labels()
+    system = _system_prompt()
     what, key = _parallel(
-        lambda job: _chat(SYSTEM_PROMPT, job[0] + job[2], job[1]),
-        [(_DOC_ASK, 120, _topic_titles(items) or outline[:3000]), (_KEY_ASK, KEY_MAX_TOKENS, outline)],
+        lambda job: _chat(system, job[0] + job[2], job[1]),
+        [(_DOC_ASK, 120, _topic_titles(items) or outline[:3000]), (_key_ask_text(), KEY_MAX_TOKENS, outline)],
     )
     what = _trim_to_sentence(what)
     key = _drop_cut_item(key)
-    if not re.match(r"\W*önemli noktalar", key, re.IGNORECASE):
-        key = "Önemli noktalar:\n" + key
-    return f"Özet: {what}\n\n{_join_sections([text for _, text in items])}\n\n{key}"
+    if not re.match(r"\W*" + re.escape(key_label.rstrip(":")), key, re.IGNORECASE):
+        key = key_label + "\n" + key
+    return f"{summary_label} {what}\n\n{_join_sections([text for _, text in items])}\n\n{key}"
 
 
 def _merge(partials: dict[str, str]) -> str:
@@ -662,10 +730,10 @@ def _merge(partials: dict[str, str]) -> str:
         def merge_group(group: list[tuple[str, str]]) -> tuple[str, str]:
             if len(group) == 1:
                 return group[0]
-            return f"{group[0][0]} … {group[-1][0]}", _chat(SYSTEM_PROMPT, _merge_ask(_GROUP_ASK, group), PART_MAX_TOKENS)
+            return f"{group[0][0]} … {group[-1][0]}", _chat(_system_prompt(), _merge_ask(_GROUP_ASK, group), PART_MAX_TOKENS)
 
         items = _parallel(merge_group, groups)
-    return _chat(SYSTEM_PROMPT, _merge_ask(_MERGE_ASK, items), FINAL_MAX_TOKENS)
+    return _chat(_system_prompt(), _merge_ask(_merge_ask_text(), items), FINAL_MAX_TOKENS)
 
 
 def summarize_text(text: str) -> str:
@@ -673,7 +741,8 @@ def summarize_text(text: str) -> str:
     önce ayıklanır ([codeblocks]): model yalnızca işaretlerini yazar, gerçek kod en sonda yerine konur."""
     protected, blocks = codeblocks.protect(text)
     code = _CODE_MARKS if blocks else _CODE_FENCE
-    ask = "Aşağıdaki belgeyi Türkçe olarak özetle. " + _shape(code) + "\n\nBELGE:\n"
+    ask = f"Aşağıdaki belgeyi {_in_language()} olarak özetle. " + _shape(code) + "\n\nBELGE:\n"
+    system = _system_prompt()
     rules = _part_rules(code)
     parts = [codeblocks.expand(p) for p in _chunks(protected)]
 
@@ -681,13 +750,14 @@ def summarize_text(text: str) -> str:
         return codeblocks.restore(summary, blocks) if blocks else summary
 
     if len(parts) == 1:
-        return finish(codeblocks.ensure_refs(_chat(SYSTEM_PROMPT, ask + parts[0], FINAL_MAX_TOKENS), codeblocks.present(parts[0])))
+        return finish(codeblocks.ensure_refs(_chat(system, ask + parts[0], FINAL_MAX_TOKENS), codeblocks.present(parts[0])))
 
     def summarize_part(numbered: tuple[int, str]) -> str:
         i, part = numbered
         summary = _chat(
-            SYSTEM_PROMPT,
-            f"Aşağıdaki, uzun bir belgenin {i}/{len(parts)}. bölümüdür. Bu bölümü Türkçe özetle. " + rules + f"\n\nBÖLÜM:\n{part}",
+            system,
+            f"Aşağıdaki, uzun bir belgenin {i}/{len(parts)}. bölümüdür. Bu bölümü {_in_language()} özetle. " + rules
+            + f"\n\nBÖLÜM:\n{part}",
             PART_MAX_TOKENS,
         )
         return codeblocks.ensure_refs(summary, codeblocks.present(part))
@@ -705,8 +775,16 @@ def _summarize_pages(extracted: Extracted) -> str:
     step = max(settings.vision_pages_per_request, 1)
     total = len(extracted.page_images)
     groups = [range(i, min(i + step, total)) for i in range(0, total, step)]
-    ask_final = "Aşağıdaki sayfaları Türkçe olarak özetle. " + _SHAPE + "Görsellerde, tablolarda ve grafiklerde anlatılanları da dahil et."
-    ask_part = "Aşağıdaki sayfalar, uzun bir belgenin {a}-{b}. sayfalarıdır. Bu sayfaları (görseller, tablolar ve grafikler dahil) Türkçe özetle. " + _PART_RULES
+    language = _in_language()
+    system = _system_prompt()
+    ask_final = (
+        f"Aşağıdaki sayfaları {language} olarak özetle. " + _shape(_CODE_FENCE)
+        + "Görsellerde, tablolarda ve grafiklerde anlatılanları da dahil et."
+    )
+    ask_part = (
+        "Aşağıdaki sayfalar, uzun bir belgenin {a}-{b}. sayfalarıdır. Bu sayfaları (görseller, tablolar ve grafikler dahil) "
+        + f"{language} özetle. " + _PART_RULES
+    )
 
     def build(group, ask: str) -> list:
         parts: list = [{"type": "text", "text": ask}]
@@ -718,10 +796,10 @@ def _summarize_pages(extracted: Extracted) -> str:
         return parts
 
     if len(groups) == 1:
-        return _chat(SYSTEM_PROMPT, build(groups[0], ask_final), FINAL_MAX_TOKENS)
+        return _chat(system, build(groups[0], ask_final), FINAL_MAX_TOKENS)
 
     def summarize_group(g: range) -> str:
-        return _chat(SYSTEM_PROMPT, build(g, ask_part.format(a=g[0] + 1, b=g[-1] + 1)), PART_MAX_TOKENS)
+        return _chat(system, build(g, ask_part.format(a=g[0] + 1, b=g[-1] + 1)), PART_MAX_TOKENS)
 
     summaries = _parallel(summarize_group, groups)
     return _merge({f"Sayfa {g[0] + 1}-{g[-1] + 1}": text for g, text in zip(groups, summaries)})

@@ -19,6 +19,7 @@ from fastapi import HTTPException, status
 from sqlalchemy import case, delete, func, or_, select, update
 from sqlalchemy.orm import Session, aliased
 
+from app import i18n
 from app.models import AIResult, File, Folder, User
 from app.naming import unique_file_name
 from app.storage import Storage, StorageError
@@ -209,7 +210,7 @@ def _unique_folder_name(
         return name
     n = 1
     while True:
-        suffix = " (geri yüklendi)" if n == 1 else f" (geri yüklendi {n})"
+        suffix = i18n.restored_suffix(n)  # isteğin dilinde: " (geri yüklendi)" / " (restored)"
         candidate = name[: 255 - len(suffix)] + suffix
         if not taken(candidate):
             return candidate

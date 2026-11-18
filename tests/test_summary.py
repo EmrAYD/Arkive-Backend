@@ -1165,13 +1165,19 @@ def _client_leaves(monkeypatch):
 
 
 def _wait_for_status(session_factory, wanted, timeout=5):
+    """Özetleme işi bitene kadar bekler, sonra kaydın [wanted] durumunda olduğunu doğrular.
+
+    İş sürerken veritabanı yoklanmaz: testlerdeki SQLite tek bağlantıyı bütün iş parçacıklarıyla paylaşır (StaticPool);
+    işin açık işlemi sürerken başka bir iş parçacığının oturumu kapanırsa (ROLLBACK) işin yazdıkları da geri alınırdı.
+    Üretimde (PostgreSQL, bağlantı havuzu) her iş parçacığının kendi bağlantısı vardır."""
+    from app import summary_jobs
+
     deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        rows = _ai_rows(session_factory)
-        if rows and rows[0].status == wanted:
-            return rows[0]
+    while summary_jobs._jobs and time.monotonic() < deadline:
         time.sleep(0.02)
-    raise AssertionError(f"kayıt {wanted} olmadı: {[r.status for r in _ai_rows(session_factory)]}")
+    rows = _ai_rows(session_factory)
+    assert rows and rows[0].status == wanted, f"kayıt {wanted} olmadı: {[r.status for r in rows]}"
+    return rows[0]
 
 
 def test_summary_keeps_running_after_the_app_disconnects(
@@ -1183,7 +1189,9 @@ def test_summary_keeps_running_after_the_app_disconnects(
         _client_leaves(m)
         assert client.post(f"/files/{fid}/summary").status_code == 499  # yanıtı bekleyen kalmadı
     assert slow_summary["started"].wait(2)
-    assert _ai_rows(session_factory)[0].status == "processing"  # iş durmadı
+    from app import summary_jobs
+
+    assert summary_jobs._jobs  # iş durmadı: sunucuda sürüyor
     slow_summary["release"].set()
     row = _wait_for_status(session_factory, "done")
     assert row.result_file_id is not None

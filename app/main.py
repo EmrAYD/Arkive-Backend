@@ -3,9 +3,11 @@ import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app import ai_results
+from app import ai_results, i18n
 from app.config import settings
 from app.db import SessionLocal
 from app.routers import files, folders, me, trash
@@ -54,6 +56,8 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="Arkive API", version="0.1.0", lifespan=lifespan)
+# İsteğin dili (Accept-Language: tr / en): hata mesajları bu dilde döner (bkz. app/i18n.py).
+app.add_middleware(i18n.LanguageMiddleware)
 app.include_router(me.router)
 app.include_router(folders.router)
 app.include_router(files.router)
@@ -64,8 +68,16 @@ app.include_router(trash.router)
 def storage_error_handler(_request: Request, _exc: StorageError) -> JSONResponse:
     """RustFS'e ulaşılamadığında ya da hata verdiğinde istemciye anlaşılır bir 503 döner."""
     return JSONResponse(
-        status_code=503, content={"detail": "Dosya depolama şu anda kullanılamıyor"}
+        status_code=503, content={"detail": i18n.translate("Dosya depolama şu anda kullanılamıyor")}
     )
+
+
+@app.exception_handler(StarletteHTTPException)
+async def translated_http_exception_handler(request: Request, exc: StarletteHTTPException):
+    """Hata mesajını isteğin diline çevirir (mesajlar kodda Türkçedir), sonra FastAPI'nin kendi işleyicisine bırakır."""
+    if exc.detail is not None:
+        exc = StarletteHTTPException(exc.status_code, i18n.translate_detail(exc.detail), headers=exc.headers)
+    return await http_exception_handler(request, exc)
 
 
 @app.get("/health", tags=["system"])

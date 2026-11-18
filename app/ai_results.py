@@ -54,11 +54,11 @@ def display_model(model: str | None) -> str | None:
 
 
 # Özet dosyasının metne çevrilirken atılan satırları: başlık, kaynak dosya satırı ve sayfa numaraları (sunucunun ve
-# telefonun ürettiği PDF'lerde aynıdır) ile düz metin yedeğinin ilk satırı.
-_HEADER_LINES = ("Arkive ile özetlenmiştir",)
-_HEADER_PREFIXES = ("Kaynak dosya:",)
-_PAGE_NUMBER = re.compile(r"^Sayfa \d+$")
-_BLOCK_START = re.compile(r"^(?:[-•●▪◦]\s|\d{1,2}[.)]\s|Özet:|Önemli noktalar|#)")
+# telefonun ürettiği PDF'lerde aynıdır; özet Türkçe ya da İngilizce olabilir) ile düz metin yedeğinin ilk satırı.
+_HEADER_LINES = tuple(labels.title for labels in summary_pdf.LABELS.values())
+_HEADER_PREFIXES = tuple(labels.source_prefix for labels in summary_pdf.LABELS.values())
+_PAGE_NUMBER = re.compile(r"^(?:Sayfa|Page) \d+$")
+_BLOCK_START = re.compile(r"^(?:[-•●▪◦]\s|\d{1,2}[.)]\s|Özet:|Önemli noktalar|Summary:|Key points|#)")
 
 
 def _clean_summary_text(raw: str) -> str:
@@ -70,7 +70,7 @@ def _clean_summary_text(raw: str) -> str:
             not line
             or line in _HEADER_LINES
             or line.startswith(_HEADER_PREFIXES)
-            or line.endswith("- Arkive ile özetlenmiştir")
+            or line.endswith(tuple("- " + title for title in _HEADER_LINES))
             or _PAGE_NUMBER.match(line)
         ):
             if lines and lines[-1] != "":
@@ -102,8 +102,8 @@ def _with_summary(pdf: bytes, summary: str) -> bytes:
         return pdf
 
 
-def _txt_document(source_name: str, summary: str) -> str:
-    return f"{source_name} - Arkive ile özetlenmiştir\n\n{summary.strip()}\n"
+def _txt_document(source_name: str, summary: str, language: str = "tr") -> str:
+    return f"{source_name} - {summary_pdf.labels_for(language).title}\n\n{summary.strip()}\n"
 
 
 def summary_text(db: Session, storage: Storage | None, row: AIResult) -> str:
@@ -136,9 +136,10 @@ def summary_text(db: Session, storage: Storage | None, row: AIResult) -> str:
         return ""
 
 
-def _file_name(source_name: str, extension: str) -> str:
+def _file_name(source_name: str, extension: str, language: str = "tr") -> str:
+    """Sonuç dosyasının adı: "notlar - özet.pdf" (İngilizce özette "notes - summary.pdf")."""
     stem, _ = split_extension(source_name)
-    suffix = f" - özet.{extension}"
+    suffix = f" - {summary_pdf.labels_for(language).file_suffix}.{extension}"
     return stem[: max(_MAX_NAME - len(suffix), 1)] + suffix
 
 
@@ -168,7 +169,7 @@ def client_pdf(pdf_base64: str | None) -> bytes | None:
 
 
 def _document(
-    source_name: str, summary: str, template: str | None, pdf: bytes | None = None
+    source_name: str, summary: str, template: str | None, pdf: bytes | None = None, language: str = "tr"
 ) -> tuple[bytes, str, str]:
     """Özet dosyasının (içerik, uzantı, mime türü). [pdf]: telefonun ürettiği hazır PDF (görünümü olduğu gibi kullanılır).
     PDF'e özetin metni de görünmez bir alan olarak eklenir ([summary_text] oradan okur). PDF üretilemezse özet yine de
@@ -176,24 +177,25 @@ def _document(
     if pdf is not None:
         return _with_summary(pdf, summary), "pdf", "application/pdf"
     try:
-        rendered = summary_pdf.render(source_name, summary, template)
+        rendered = summary_pdf.render(source_name, summary, template, language=language)
     except Exception:  # noqa: BLE001  (yazı tipi/kütüphane sorunu özetin kendisini engellememeli)
         log.warning("Özet PDF'i üretilemedi, düz metne düşüldü: %s", source_name, exc_info=True)
-        return _txt_document(source_name, summary).encode("utf-8"), "txt", "text/plain"
+        return _txt_document(source_name, summary, language).encode("utf-8"), "txt", "text/plain"
     return _with_summary(rendered, summary), "pdf", "application/pdf"
 
 
 def save_summary_file(
     db: Session, user: User, storage: Storage, source: File, summary: str, template: str | None = None,
-    pdf: bytes | None = None,
+    pdf: bytes | None = None, language: str = "tr",
 ) -> File | None:
-    """Özeti "AI Sonuçlarım" sayfasının en üstüne PDF dosyası olarak yazar ([template]: şablon kimliği, bkz. summary_pdf).
+    """Özeti "AI Sonuçlarım" sayfasının en üstüne PDF dosyası olarak yazar ([template]: şablon kimliği, bkz. summary_pdf;
+    [language]: özetin dili, PDF'in başlıkları ve dosyanın adı bu dilde olur).
 
     Depolama hatasında None döner (log'a yazılır); özetin metni yalnızca bu dosyada durduğu için çağıran kaydı
     tamamlamaz.
     """
     try:
-        data, extension, mime_type = _document(source.name, summary, template, pdf)
+        data, extension, mime_type = _document(source.name, summary, template, pdf, language)
         file_id = uuid.uuid4()
         key = f"{user.id}/{file_id}"
         storage.put_object(key, data, mime_type)
@@ -201,7 +203,7 @@ def save_summary_file(
             id=file_id,
             user_id=user.id,
             folder_id=None,
-            name=unique_file_name(db, user.id, None, _file_name(source.name, extension)),
+            name=unique_file_name(db, user.id, None, _file_name(source.name, extension, language)),
             size=len(data),
             mime_type=mime_type,
             status="ready",
