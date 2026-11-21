@@ -129,7 +129,6 @@ def list_folders(
     """Bir seviyedeki klasörleri listeler (iç içe olanlar ayrı ayrı istenir).
 
     - `GET /folders?location=home`        → ana sayfanın kök klasörleri
-    - `GET /folders?location=ai_results`  → yapay zekâ sonuçları sayfasının kök klasörleri
     - `GET /folders?parent_id=<id>`       → o klasörün içindeki klasörler
     - `GET /folders?favorite=true`        → tüm favori klasörler ("Favorilerim" sayfası)
     """
@@ -163,8 +162,7 @@ def update_folder(
     """Klasörün adını, rengini, favori durumunu ve/veya yerini günceller (yalnızca gönderilen alanlar).
 
     `parent_id` gönderilirse klasör (alt klasörleri ve dosyalarıyla birlikte) o klasörün içine taşınır;
-    `null` ana sayfanın en üstüne taşır. Yalnızca ana sayfadaki klasörler taşınabilir ve hedef de ana
-    sayfada olmalı. Klasör kendi içine ya da kendi alt klasörlerinin içine taşınamaz.
+    `null` ana sayfanın en üstüne taşır. Klasör kendi içine ya da kendi alt klasörlerinin içine taşınamaz.
     """
     folder = get_owned_folder(db, user, folder_id)
     sent = body.model_fields_set
@@ -174,18 +172,8 @@ def update_folder(
     moving = "parent_id" in sent and new_parent_id != folder.parent_id
 
     if moving:
-        if folder.location != FolderLocation.home.value:
-            raise HTTPException(
-                status.HTTP_400_BAD_REQUEST,
-                "Yapay zekâ sonuçları klasörleri taşınamaz",
-            )
         if new_parent_id is not None:
             target = get_owned_folder(db, user, new_parent_id)
-            if target.location != FolderLocation.home.value:
-                raise HTTPException(
-                    status.HTTP_400_BAD_REQUEST,
-                    "Klasör bu klasöre taşınamaz (AI sonuçları klasörlerine klasör konulamaz)",
-                )
             # Hedeften köke doğru yürürüz; yolda taşınan klasörü görürsek hedef onun içindedir (döngü olurdu).
             cursor: Folder | None = target
             while cursor is not None:

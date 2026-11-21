@@ -11,6 +11,8 @@ from docx import Document
 from app import legacy_doc, summarize
 from app.config import settings
 
+SUMMARY = "Bu belge kısa bir toplantı notudur."
+
 
 def _make_pdf_with_text(text: str) -> bytes:
     """İçinde gerçek metin olan en küçük PDF (tek sayfa, Helvetica). Metin sayfaya sığsın diye en çok 70 karakterlik
@@ -88,7 +90,7 @@ def llm(monkeypatch):
 
     def fake_chat(system, user, max_tokens=None):
         calls.append((system, user))
-        return "ÖZET: kısa"
+        return SUMMARY
 
     monkeypatch.setattr(summarize, "_chat", fake_chat)
     return calls
@@ -117,9 +119,11 @@ def test_summarizes_text_file(client, storage, login_as, llm):
     r = client.post(f"/files/{fid}/summary")
     assert r.status_code == 200, r.text
     body = r.json()
-    assert (body["summary"], body["model"], body["source"], body["truncated"]) == ("ÖZET: kısa", "test-model", "cloud", False)
+    assert (body["summary"], body["truncated"]) == (SUMMARY, False)
+    assert set(body) == {"summary", "truncated", "created_at"}
     assert "Toplantı salı günü" in llm[0][1]  # belge LLM'e gitti
     assert "yönergeye" in llm[0][0]            # sistem mesajı: belgedeki komutlara uyma
+    assert "tek paragrafta" in llm[0][1] and '"Bu belge"' in llm[0][1]  # tek paragraf, "Bu belge" diye başlar
 
 
 def test_summarizes_pdf_and_docx(client, storage, login_as, llm):
@@ -261,7 +265,7 @@ def test_long_text_is_summarized_in_parts_then_merged(client, storage, login_as,
     parts = summarize._chunks(summarize.extract(big.encode(), "uzun.txt", "text/plain").text)
     assert len(parts) > 1
     assert len(llm) == len(parts) + 1                  # her parça + birleştirme
-    assert "BÖLÜM ÖZETLERİ" in llm[-1][1]
+    assert "BÖLÜM NOTLARI" in llm[-1][1] and "tek paragrafta" in llm[-1][1]
 
 
 def test_text_beyond_limit_is_truncated_flag(client, storage, login_as, llm, monkeypatch):
@@ -307,7 +311,7 @@ def test_has_summary_flag_follows_the_summary(client, storage, login_as, llm):
     assert _file(client, fid)["has_summary"] is True
     assert client.get("/files").json()[0]["has_summary"] is True
     got = client.get(f"/files/{fid}/summary").json()
-    assert got["summary"] == "ÖZET: kısa" and got["source"] == "cloud"
+    assert got["summary"] == SUMMARY and got["truncated"] is False
 
 
 def test_second_summarize_returns_stored_summary_without_calling_llm(client, storage, login_as, llm):
@@ -324,9 +328,9 @@ def test_second_summarize_returns_stored_summary_without_calling_llm(client, sto
 def test_local_summary_is_saved_and_blocks_cloud_resummary(client, storage, login_as, llm):
     login_as(uid="u1")
     fid = _ready_file(client, storage, "a.txt", b"merhaba dunya", "text/plain")
-    r = client.put(f"/files/{fid}/summary", json={"summary": "  Telefonda üretildi.  ", "model": "gemma3-1b"})
+    r = client.put(f"/files/{fid}/summary", json={"summary": "  Telefonda üretildi.  "})
     assert r.status_code == 200, r.text
-    assert (r.json()["summary"], r.json()["source"], r.json()["model"]) == ("Telefonda üretildi.", "local", "gemma3-1b")
+    assert r.json()["summary"] == "Telefonda üretildi."
     assert _file(client, fid)["has_summary"] is True
     # Özet varken bulut isteği yeniden üretmez; telefonun özeti döner
     again = client.post(f"/files/{fid}/summary").json()
@@ -340,7 +344,7 @@ def test_put_validates_summary(client, storage, login_as, llm):
     login_as(uid="u1")
     fid = _ready_file(client, storage, "a.txt", b"merhaba", "text/plain")
     assert client.put(f"/files/{fid}/summary", json={"summary": "   "}).status_code == 422
-    assert client.put(f"/files/{fid}/summary", json={"summary": "x" * 20_001}).status_code == 422
+    assert client.put(f"/files/{fid}/summary", json={"summary": "x" * 5_001}).status_code == 422
     assert client.put(f"/files/{fid}/summary", json={}).status_code == 422
 
 
@@ -351,7 +355,7 @@ def test_reuploaded_identical_file_is_already_summarized(client, storage, login_
     # Aynı içerik, başka adla yeniden yükleniyor: yükleme biter bitmez has_summary true, özet hazır.
     second = _ready_file(client, storage, "kopya.txt", b"ayni icerik", "text/plain")
     assert _file(client, second)["has_summary"] is True
-    assert client.get(f"/files/{second}/summary").json()["summary"] == "ÖZET: kısa"
+    assert client.get(f"/files/{second}/summary").json()["summary"] == SUMMARY
     calls = len(llm)
     assert client.post(f"/files/{second}/summary").status_code == 200
     assert len(llm) == calls  # tekrar özetlenmedi
@@ -388,35 +392,38 @@ def test_summary_is_not_shared_between_users(client, storage, login_as, llm):
     assert client.get(f"/files/{b}/summary").status_code == 404
 
 
-def test_summary_survives_deleting_the_last_source_file_and_is_shared_with_copies(
-    client, storage, login_as, llm, session_factory
-):
-    from sqlalchemy import select
-    from app.models import AIResult
-
+def test_summary_moves_to_a_copy_and_goes_away_with_the_last_file(client, storage, login_as, llm, session_factory):
     login_as(uid="u1")
     a = _ready_file(client, storage, "a.txt", b"ayni icerik", "text/plain")
     client.post(f"/files/{a}/summary")
     b = _ready_file(client, storage, "b.txt", b"ayni icerik", "text/plain")
 
-    def summaries():
-        with session_factory() as db:
-            return len(db.scalars(select(AIResult)).all())
-
-    assert summaries() == 1
+    assert len(_ai_rows(session_factory)) == 1
     client.delete(f"/files/{a}")
     client.request("POST", "/trash/delete", json={"file_ids": [a], "folder_ids": []})
-    assert summaries() == 1                      # kopya (b) hâlâ var: sonuç kaydı ona devredildi
+    (row,) = _ai_rows(session_factory)          # kopya (b) hâlâ var: özet kaydı ona devredildi
+    assert str(row.file_id) == b
     assert _file(client, b)["has_summary"] is True
-    assert client.get(f"/files/{b}/summary").json()["summary"] == "ÖZET: kısa"
+    assert client.get(f"/files/{b}/summary").json()["summary"] == SUMMARY
     client.delete(f"/files/{b}")
     client.request("POST", "/trash/delete", json={"file_ids": [b], "folder_ids": []})
-    # Son kaynak dosya gitti ama özet ve .txt dosyası kalır: aynı dosya yeniden yüklenince özet hazır gelir.
-    assert summaries() == 1
+    # Son dosya da kalıcı silinince özet de silinir (ER'deki gibi ON DELETE CASCADE).
+    assert _ai_rows(session_factory) == []
     again = _ready_file(client, storage, "yeni-ad.txt", b"ayni icerik", "text/plain")
-    assert _file(client, again)["has_summary"] is True
-    assert client.get(f"/files/{again}/summary").json()["summary"] == "ÖZET: kısa"
-    assert len(_ai_root_files(client)) == 1
+    assert _file(client, again)["has_summary"] is False
+
+
+def test_summary_stays_while_its_file_is_in_the_trash(client, storage, login_as, llm):
+    login_as(uid="u1")
+    a = _ready_file(client, storage, "a.txt", b"ayni icerik", "text/plain")
+    client.post(f"/files/{a}/summary")
+    client.delete(f"/files/{a}")
+    # Çöpteyken aynı dosya yeniden yüklenirse özet hazır gelir.
+    copy = _ready_file(client, storage, "a.txt", b"ayni icerik", "text/plain")
+    assert _file(client, copy)["has_summary"] is True
+    calls = len(llm)
+    assert client.post(f"/files/{copy}/summary").json()["summary"] == SUMMARY
+    assert len(llm) == calls
 
 
 def test_rename_keeps_summary(client, storage, login_as, llm):
@@ -432,15 +439,17 @@ def test_truncated_note_is_stored_with_the_summary(client, storage, login_as, ll
     monkeypatch.setattr(settings, "summary_max_chars", 100)
     fid = _ready_file(client, storage, "uzun.txt", ("kelime " * 100).encode(), "text/plain")
     r = client.post(f"/files/{fid}/summary").json()
-    assert r["truncated"] is True and "yalnızca ilk bölümü" in r["summary"]
-    assert "yalnızca ilk bölümü" in client.get(f"/files/{fid}/summary").json()["summary"]
+    assert r["truncated"] is True and r["summary"].startswith(SUMMARY) and "yalnızca ilk bölümü" in r["summary"]
+    got = client.get(f"/files/{fid}/summary").json()
+    assert got["truncated"] is True and "yalnızca ilk bölümü" in got["summary"]
 
 
-# --- Özet, "AI Sonuçlarım" sayfasının en üstünde .txt dosyası olur; ai_results tablosuna da yazılır -------------------------
+
+# --- Özet ai_results tablosunda saklanır; AI Sonuçlarım sayfası özetlerin listesidir (dosya oluşturulmaz) -------------
 
 
-def _ai_root_files(client):
-    return client.get("/files", params={"location": "ai_results"}).json()
+def _summaries(client):
+    return client.get("/summaries").json()
 
 
 def _home_root_files(client):
@@ -456,70 +465,85 @@ def _ai_rows(session_factory):
         return list(db.scalars(select(AIResult).order_by(AIResult.date)))
 
 
-def _pdf_text(data: bytes) -> str:
-    import pymupdf
-
-    with pymupdf.open(stream=data, filetype="pdf") as doc:
-        return "\n".join(page.get_text() for page in doc)
-
-
-def test_summary_becomes_a_pdf_file_at_the_top_of_ai_results(client, storage, login_as, llm):
+def test_summary_is_stored_in_ai_results_and_no_file_is_created(client, storage, login_as, llm, session_factory):
     login_as(uid="u1")
     fid = _ready_file(client, storage, "notlar.txt", b"merhaba dunya", "text/plain")
     used_before = client.get("/me").json()["used_storage"]
+    objects_before = set(storage.objects)
     assert client.post(f"/files/{fid}/summary").status_code == 200
 
-    files = _ai_root_files(client)
-    assert [f["name"] for f in files] == ["notlar - özet.pdf"]
-    result = files[0]
-    assert result["folder_id"] is None and result["mime_type"] == "application/pdf"
-    assert result["status"] == "ready" and result["in_ai_results"] is True
-    data = storage.contents[f"{client.get('/me').json()['id']}/{result['id']}"]
-    assert data.startswith(b"%PDF")
-    text = _pdf_text(data)
-    assert "Arkive ile özetlenmiştir" in text and "Kaynak dosya: notlar.txt" in text and "kısa" in text
-    assert client.get("/me").json()["used_storage"] == used_before + result["size"]
-    assert _file(client, fid)["in_ai_results"] is False
-    # Ana sayfanın en üstünde görünmez; kaynak dosya orada kalır.
+    (row,) = _ai_rows(session_factory)
+    assert str(row.file_id) == fid and row.status == "done" and row.result == SUMMARY
+    assert row.content_hash == summarize.content_hash(b"merhaba dunya")
+    # Ne depolamaya dosya yazıldı ne kota değişti; ana sayfada yalnızca kaynak dosya var.
+    assert set(storage.objects) == objects_before
+    assert client.get("/me").json()["used_storage"] == used_before
     assert [f["id"] for f in _home_root_files(client)] == [fid]
-    # Özetler klasörü artık oluşturulmaz.
-    assert client.get("/folders", params={"location": "ai_results"}).json() == []
+    assert "in_ai_results" not in _file(client, fid)
 
 
-def test_local_summary_is_saved_as_file_too(client, storage, login_as, llm):
+def test_ai_results_page_lists_summaries_named_after_their_files(client, storage, login_as, llm, monkeypatch):
     login_as(uid="u1")
-    fid = _ready_file(client, storage, "a.txt", b"merhaba dunya", "text/plain")
-    assert client.put(f"/files/{fid}/summary", json={"summary": "Telefonda yazıldı.", "model": "m"}).status_code == 200
-    files = _ai_root_files(client)
-    assert len(files) == 1
-    key = f"{client.get('/me').json()['id']}/{files[0]['id']}"
-    assert "Telefonda yazıldı." in _pdf_text(storage.contents[key])
+    assert _summaries(client) == []
+    a = _ready_file(client, storage, "rapor.pdf", _make_pdf_with_text("Rapor metni " + "kelime " * 30))
+    b = _ready_file(client, storage, "notlar.txt", b"ders notlari", "text/plain")
+    _ready_file(client, storage, "ozetsiz.txt", b"bu ozetlenmedi", "text/plain")
+    client.post(f"/files/{a}/summary")
+    monkeypatch.setattr(summarize, "_chat", lambda system, user, max_tokens=None: "Bu belge ders notlarıdır.")
+    client.post(f"/files/{b}/summary")
+
+    items = _summaries(client)
+    assert [(i["file"]["id"], i["file"]["name"], i["summary"]) for i in items] == [
+        (b, "notlar.txt", "Bu belge ders notlarıdır."),  # en yenisi önce
+        (a, "rapor.pdf", SUMMARY),
+    ]
+    assert items[0]["truncated"] is False and items[0]["file"]["has_summary"] is True
+    assert set(items[0]) == {"id", "summary", "truncated", "created_at", "file"}
 
 
-def test_ai_results_table_gets_a_done_row_for_cloud_summary(client, storage, login_as, llm, session_factory):
+def test_summary_of_a_trashed_file_is_hidden_until_restored(client, storage, login_as, llm):
     login_as(uid="u1")
     fid = _ready_file(client, storage, "a.txt", b"merhaba dunya", "text/plain")
     client.post(f"/files/{fid}/summary")
-    rows = _ai_rows(session_factory)
-    assert len(rows) == 1
-    row = rows[0]
-    assert str(row.file_id) == fid and row.status == "done"
-    assert not hasattr(row, "folder_id")  # sonucun klasörü, sonuç dosyasının klasörüdür (ai_results.folder_id kaldırıldı)
-    assert row.model == "test-model" and not hasattr(row, "result")  # tabloda yalnızca model tutulur
-    assert str(row.result_file_id) == _ai_root_files(client)[0]["id"]
-    # Özetin metni sonuç dosyasından aynen geri okunur.
-    out = client.get(f"/files/{fid}/summary").json()
-    assert (out["summary"], out["source"], out["model"]) == ("ÖZET: kısa", "cloud", "test-model")
+    client.delete(f"/files/{fid}")
+    assert _summaries(client) == []
+    client.post("/trash/restore", json={"file_ids": [fid], "folder_ids": []})
+    assert [i["file"]["id"] for i in _summaries(client)] == [fid]
 
 
-def test_ai_results_table_gets_a_done_row_for_local_summary(client, storage, login_as, llm, session_factory):
+def test_summary_is_listed_under_a_copy_when_its_own_file_is_trashed(client, storage, login_as, llm):
+    login_as(uid="u1")
+    a = _ready_file(client, storage, "a.txt", b"ayni icerik", "text/plain")
+    client.post(f"/files/{a}/summary")
+    b = _ready_file(client, storage, "kopya.txt", b"ayni icerik", "text/plain")
+    assert [i["file"]["id"] for i in _summaries(client)] == [a]  # aynı içerik: tek özet
+    client.delete(f"/files/{a}")
+    assert [i["file"]["name"] for i in _summaries(client)] == ["kopya.txt"]
+    assert _file(client, b)["has_summary"] is True
+
+
+def test_summaries_of_other_users_are_not_listed(client, storage, login_as, llm):
+    login_as(uid="u1", email="a@a.com")
+    client.post(f"/files/{_ready_file(client, storage, 'a.txt', b'gizli', 'text/plain')}/summary")
+    login_as(uid="u2", email="b@b.com")
+    assert _summaries(client) == []
+
+
+def test_deleting_a_summary_lets_the_file_be_summarized_again(client, storage, login_as, llm, session_factory):
     login_as(uid="u1")
     fid = _ready_file(client, storage, "a.txt", b"merhaba dunya", "text/plain")
-    client.put(f"/files/{fid}/summary", json={"summary": "Telefonda yazıldı.", "model": "gemma"})
-    (row,) = _ai_rows(session_factory)
-    assert row.status == "done" and row.model == "gemma (telefonda)"
-    out = client.get(f"/files/{fid}/summary").json()
-    assert (out["summary"], out["source"], out["model"]) == ("Telefonda yazıldı.", "local", "gemma")
+    copy = _ready_file(client, storage, "b.txt", b"merhaba dunya", "text/plain")
+    assert client.delete(f"/files/{fid}/summary").status_code == 404  # özet yok
+    client.post(f"/files/{fid}/summary")
+    assert client.delete(f"/files/{copy}/summary").status_code == 204  # kopyadan da silinir: aynı özet
+    assert _ai_rows(session_factory) == [] and _summaries(client) == []
+    assert _file(client, fid)["has_summary"] is False
+    assert client.get(f"/files/{fid}/summary").status_code == 404
+    calls = len(llm)
+    assert client.post(f"/files/{fid}/summary").status_code == 200
+    assert len(llm) > calls
+    login_as(uid="u2")
+    assert client.delete(f"/files/{fid}/summary").status_code == 404  # başkasının dosyası
 
 
 def test_failed_cloud_summary_leaves_a_failed_row_that_is_reused(client, storage, login_as, llm, session_factory, monkeypatch):
@@ -533,172 +557,29 @@ def test_failed_cloud_summary_leaves_a_failed_row_that_is_reused(client, storage
     assert client.post(f"/files/{fid}/summary").status_code == 502
     assert client.post(f"/files/{fid}/summary").status_code == 502
     (row,) = _ai_rows(session_factory)  # ikinci deneme yeni satır açmadı
-    assert row.status == "failed" and row.model is None and row.result_file_id is None
-    assert _file(client, fid)["has_summary"] is False
+    assert row.status == "failed" and row.result is None
+    assert _file(client, fid)["has_summary"] is False and _summaries(client) == []
 
-    monkeypatch.setattr(summarize, "_chat", lambda system, user, max_tokens=None: "ÖZET: düzeldi")
+    monkeypatch.setattr(summarize, "_chat", lambda system, user, max_tokens=None: "Bu belge düzeldi.")
     assert client.post(f"/files/{fid}/summary").status_code == 200
     (row,) = _ai_rows(session_factory)
-    assert row.status == "done" and row.model == "test-model"
-    assert client.get(f"/files/{fid}/summary").json()["summary"] == "ÖZET: düzeldi"
+    assert row.status == "done" and row.result == "Bu belge düzeldi."
+    assert client.get(f"/files/{fid}/summary").json()["summary"] == "Bu belge düzeldi."
 
 
-def test_second_summary_request_does_not_create_another_file_or_row(client, storage, login_as, llm, session_factory):
+def test_second_summary_request_does_not_create_another_row(client, storage, login_as, llm, session_factory):
     login_as(uid="u1")
     fid = _ready_file(client, storage, "a.txt", b"merhaba dunya", "text/plain")
     client.post(f"/files/{fid}/summary")
     client.post(f"/files/{fid}/summary")
     client.put(f"/files/{fid}/summary", json={"summary": "başka"})
-    assert len(_ai_root_files(client)) == 1
-    assert len(_ai_rows(session_factory)) == 1
-
-
-def test_same_named_sources_get_numbered_result_names(client, storage, login_as, llm):
-    login_as(uid="u1")
-    first = _ready_file(client, storage, "rapor.txt", b"birinci icerik", "text/plain")
-    second = _ready_file(client, storage, "rapor.md", b"ikinci icerik", "text/markdown")
-    client.post(f"/files/{first}/summary")
-    client.post(f"/files/{second}/summary")
-    assert sorted(f["name"] for f in _ai_root_files(client)) == ["rapor - özet (1).pdf", "rapor - özet.pdf"]
-
-
-def test_result_files_cannot_be_summarized_again(client, storage, login_as, llm):
-    login_as(uid="u1")
-    fid = _ready_file(client, storage, "a.txt", b"merhaba dunya", "text/plain")
-    client.post(f"/files/{fid}/summary")
-    result_id = _ai_root_files(client)[0]["id"]
-    assert client.post(f"/files/{result_id}/summary").status_code == 415
-    assert client.put(f"/files/{result_id}/summary", json={"summary": "x"}).status_code == 415
-
-
-def test_result_files_move_only_between_ai_results_folders(client, storage, login_as, llm):
-    login_as(uid="u1")
-    fid = _ready_file(client, storage, "a.txt", b"merhaba dunya", "text/plain")
-    client.post(f"/files/{fid}/summary")
-    result_id = _ai_root_files(client)[0]["id"]
-    ai_folder = client.post("/folders", json={"name": "Derslerim", "location": "ai_results"}).json()
-    home_folder = client.post("/folders", json={"name": "Ev"}).json()
-
-    assert client.patch(f"/files/{result_id}", json={"folder_id": home_folder["id"]}).status_code == 400
-    moved = client.patch(f"/files/{result_id}", json={"folder_id": ai_folder["id"]})
-    assert moved.status_code == 200 and moved.json()["folder_id"] == ai_folder["id"]
-    assert _ai_root_files(client) == []
-    assert [f["id"] for f in client.get("/files", params={"folder_id": ai_folder["id"]}).json()] == [result_id]
-    # Geri AI Sonuçlarım'ın en üstüne (ana sayfaya değil).
-    back = client.patch(f"/files/{result_id}", json={"folder_id": None})
-    assert back.status_code == 200
-    assert [f["id"] for f in _ai_root_files(client)] == [result_id]
-    assert [f["id"] for f in _home_root_files(client)] == [fid]
-    # Normal dosya AI klasörüne taşınamaz.
-    assert client.patch(f"/files/{fid}", json={"folder_id": ai_folder["id"]}).status_code == 400
-
-
-def test_summary_endpoint_returns_the_result_file_id(client, storage, login_as, llm):
-    login_as(uid="u1")
-    fid = _ready_file(client, storage, "a.txt", b"merhaba dunya", "text/plain")
-    posted = client.post(f"/files/{fid}/summary").json()
-    result_id = _ai_root_files(client)[0]["id"]
-    assert posted["result_file_id"] == result_id
-    assert client.get(f"/files/{fid}/summary").json()["result_file_id"] == result_id
-
-
-def test_result_file_in_trash_keeps_the_summary_until_permanently_deleted(
-    client, storage, login_as, llm, session_factory
-):
-    login_as(uid="u1")
-    fid = _ready_file(client, storage, "a.txt", b"merhaba dunya", "text/plain")
-    client.post(f"/files/{fid}/summary")
-    result_id = _ai_root_files(client)[0]["id"]
-
-    # Çöpe atmak özeti silmez: düğme dolu kalır, özet açılır, yeniden özetleme kapalıdır.
-    assert client.delete(f"/files/{result_id}").status_code in (200, 204)
-    assert _file(client, fid)["has_summary"] is True
-    assert client.get(f"/files/{fid}/summary").json()["summary"] == "ÖZET: kısa"
-    assert len(_ai_rows(session_factory)) == 1
-
-    # Çöp kutusundan da silince sonuç kaydı gider ve dosya yeniden özetlenebilir.
-    assert client.request("POST", "/trash/delete", json={"file_ids": [result_id], "folder_ids": []}).status_code == 200
-    assert _file(client, fid)["has_summary"] is False
-    assert client.get(f"/files/{fid}/summary").status_code == 404
-    assert _ai_rows(session_factory) == []
-    again = client.post(f"/files/{fid}/summary")
-    assert again.status_code == 200
-    assert _file(client, fid)["has_summary"] is True
-    new_files = _ai_root_files(client)
-    assert len(new_files) == 1 and new_files[0]["id"] != result_id
-    assert again.json()["result_file_id"] == new_files[0]["id"]
-
-
-def test_restoring_the_result_file_from_trash_keeps_everything(client, storage, login_as, llm):
-    login_as(uid="u1")
-    fid = _ready_file(client, storage, "a.txt", b"merhaba dunya", "text/plain")
-    client.post(f"/files/{fid}/summary")
-    result_id = _ai_root_files(client)[0]["id"]
-    client.delete(f"/files/{result_id}")
-    assert client.post("/trash/restore", json={"file_ids": [result_id], "folder_ids": []}).status_code == 200
-    assert [f["id"] for f in _ai_root_files(client)] == [result_id]
-    assert _file(client, fid)["has_summary"] is True
-
-
-def test_storage_failure_when_writing_the_file_fails_the_summary(client, storage, login_as, llm, monkeypatch, session_factory):
-    # Özetin metni yalnızca sonuç dosyasında tutulduğu için dosya yazılamazsa özet kaydedilmiş sayılmaz.
-    from app.storage import StorageError
-
-    real_put = storage.put_object
-
-    def boom(*a, **k):
-        raise StorageError("down")
-
-    login_as(uid="u1")
-    fid = _ready_file(client, storage, "a.txt", b"merhaba dunya", "text/plain")
-    monkeypatch.setattr(storage, "put_object", boom)
-    r = client.post(f"/files/{fid}/summary")
-    assert r.status_code == 503 and "kaydedilemedi" in r.text
-    assert _file(client, fid)["has_summary"] is False
-    assert _ai_root_files(client) == []
-    (row,) = _ai_rows(session_factory)
-    assert row.status == "failed" and row.result_file_id is None
-
-    monkeypatch.setattr(storage, "put_object", real_put)  # depolama düzelince yeniden denenebilir
-    assert client.post(f"/files/{fid}/summary").status_code == 200
-    (row,) = _ai_rows(session_factory)
-    assert row.status == "done" and row.result_file_id is not None
-
-
-def test_deleting_the_source_keeps_the_result_file_and_blocks_a_second_summary(
-    client, storage, login_as, llm, session_factory
-):
-    login_as(uid="u1")
-    a = _ready_file(client, storage, "rapor.txt", b"merhaba dunya", "text/plain")
-    client.post(f"/files/{a}/summary")
-    result_id = _ai_root_files(client)[0]["id"]
-    client.delete(f"/files/{a}")
-    client.request("POST", "/trash/delete", json={"file_ids": [a], "folder_ids": []})
-
-    (row,) = _ai_rows(session_factory)
-    assert row.file_id is None and str(row.result_file_id) == result_id and row.status == "done"
-    assert [f["id"] for f in _ai_root_files(client)] == [result_id]
-
-    b = _ready_file(client, storage, "rapor-kopya.txt", b"merhaba dunya", "text/plain")
-    assert _file(client, b)["has_summary"] is True
-    assert client.get(f"/files/{b}/summary").json()["result_file_id"] == result_id
-    calls_before = len(llm)
-    assert client.post(f"/files/{b}/summary").status_code == 200
-    assert len(llm) == calls_before            # yeniden özetlenmedi
-    assert len(_ai_root_files(client)) == 1    # ikinci .txt oluşmadı
-
-    # Özet dosyası da kalıcı silinirse kayıt gider ve dosya yeniden özetlenebilir.
-    client.delete(f"/files/{result_id}")
-    client.request("POST", "/trash/delete", json={"file_ids": [result_id], "folder_ids": []})
-    assert _file(client, b)["has_summary"] is False
+    assert len(_ai_rows(session_factory)) == 1 and len(_summaries(client)) == 1
 
 
 def test_source_summary_of_another_user_does_not_leak(client, storage, login_as, llm):
     login_as(uid="u1")
     a = _ready_file(client, storage, "a.txt", b"gizli icerik", "text/plain")
     client.post(f"/files/{a}/summary")
-    client.delete(f"/files/{a}")
-    client.request("POST", "/trash/delete", json={"file_ids": [a], "folder_ids": []})
     login_as(uid="u2", email="b@b.com")
     b = _ready_file(client, storage, "a.txt", b"gizli icerik", "text/plain")
     assert _file(client, b)["has_summary"] is False
@@ -766,7 +647,7 @@ def test_correct_pdf_password_summarizes_and_is_not_stored(client, storage, logi
     assert r.status_code == 200, r.text
     assert "Gizli rapor icerigi" in llm[-1][1]
     (row,) = _ai_rows(session_factory)
-    assert row.status == "done" and "123456" not in str(row.model) and "123456" not in r.text
+    assert row.status == "done" and "123456" not in str(row.result) and "123456" not in r.text
 
 
 def test_pdf_that_only_has_an_owner_password_needs_no_password(client, storage, login_as, llm):
@@ -823,194 +704,6 @@ def test_password_too_long_is_rejected(client, storage, login_as, llm):
     assert client.post(f"/files/{fid}/summary", json={"password": "x" * 300}).status_code == 422
 
 
-# --- Özet PDF'i ve şablonlar -------------------------------------------------------------------------------
-
-_TURKISH_SUMMARY = (
-    "Özet: Çalışma ğüşıöç ĞÜŞİÖÇ harflerini içerir.\n\nÖnemli noktalar:\n- Birinci madde\n- İkinci madde\n\n"
-    "## Sonuç\nBu bir **kalın** paragraftır."
-)
-
-
-def _font_runs(pdf: bytes) -> list[tuple[str, float, str]]:
-    """PDF'teki (metin, punto, yazı tipi) üçlüleri."""
-    import pymupdf
-
-    runs: list[tuple[str, float, str]] = []
-    with pymupdf.open(stream=pdf, filetype="pdf") as doc:
-        for page in doc:
-            for block in page.get_text("dict")["blocks"]:
-                for line in block.get("lines", []):
-                    for span in line["spans"]:
-                        if span["text"].strip():
-                            runs.append((span["text"].strip(), round(span["size"], 1), span["font"]))
-    return runs
-
-
-def test_default_template_is_times_like_with_14pt_bold_headings_and_12pt_body():
-    from app import summary_pdf
-
-    runs = _font_runs(summary_pdf.render("rapor.docx", _TURKISH_SUMMARY))
-    by_text = {t: (size, font) for t, size, font in runs}
-    size, font = by_text["Özet"]
-    assert size == 14 and "Bold" in font and "LiberationSerif" in font
-    size, font = by_text["Önemli noktalar"]
-    assert size == 14 and "Bold" in font
-    size, font = by_text["Çalışma ğüşıöç ĞÜŞİÖÇ harflerini içerir."]
-    assert size == 12 and "LiberationSerif" in font and "Bold" not in font
-
-
-@pytest.mark.parametrize("template", ["klasik", "akademik", "modern", "kompakt"])
-def test_every_template_renders_turkish_text(template):
-    from app import summary_pdf
-
-    text = _pdf_text(summary_pdf.render("ğüşıİ.docx", _TURKISH_SUMMARY, template))
-    for part in ("ğüşıöç ĞÜŞİÖÇ", "Önemli noktalar", "Birinci madde", "Sonuç", "kalın"):
-        assert part in text, (template, part)
-
-
-def test_unknown_or_missing_template_falls_back_to_default():
-    from app import summary_pdf
-
-    assert summary_pdf.template_for(None).id == summary_pdf.DEFAULT_TEMPLATE
-    assert summary_pdf.template_for("yok-boyle-sablon").id == summary_pdf.DEFAULT_TEMPLATE
-    assert summary_pdf.render("a.txt", "Merhaba dünya.", "yok").startswith(b"%PDF")
-
-
-def test_markdown_and_phone_formats_are_split_into_blocks():
-    from app import summary_pdf
-
-    blocks = summary_pdf.parse_blocks("# Başlık\nBir satır\nikinci satır\n\n- madde\n3. numaralı\n**Kalın başlık**\nÖzet: kısa metin")
-    assert blocks == [
-        ("heading", "Başlık", ""),
-        ("paragraph", "Bir satır ikinci satır", ""),
-        ("bullet", "madde", "•"),
-        ("bullet", "numaralı", "3."),
-        ("heading", "Kalın başlık", ""),
-        ("heading", "Özet", ""),
-        ("paragraph", "kısa metin", ""),
-    ]
-
-
-def test_special_characters_in_the_summary_do_not_break_the_pdf():
-    from app import summary_pdf
-
-    nasty = "<b>açık etiket & ters </i> < > &amp; **eşleşmeyen\n- <script>x</script>"
-    assert summary_pdf.render("<x>&.txt", nasty).startswith(b"%PDF")
-
-
-def test_cloud_summary_uses_the_template_from_the_request(client, storage, login_as, llm):
-    login_as(uid="u1")
-    fid = _ready_file(client, storage, "notlar.txt", b"merhaba dunya", "text/plain")
-    assert client.post(f"/files/{fid}/summary", json={"template": "modern"}).status_code == 200
-    (result,) = _ai_root_files(client)
-    data = storage.contents[f"{client.get('/me').json()['id']}/{result['id']}"]
-    assert any("LiberationSans" in font for _, _, font in _font_runs(data))
-
-
-def test_local_summary_uses_the_template_from_the_request(client, storage, login_as, llm):
-    login_as(uid="u1")
-    fid = _ready_file(client, storage, "notlar.txt", b"merhaba dunya", "text/plain")
-    r = client.put(f"/files/{fid}/summary", json={"summary": "Özet: telefonda üretildi", "model": "m", "template": "akademik"})
-    assert r.status_code == 200
-    (result,) = _ai_root_files(client)
-    data = storage.contents[f"{client.get('/me').json()['id']}/{result['id']}"]
-    assert "telefonda üretildi" in _pdf_text(data) and result["name"] == "notlar - özet.pdf"
-
-
-def test_summary_file_falls_back_to_txt_if_pdf_rendering_fails(client, storage, login_as, llm, monkeypatch):
-    from app import summary_pdf
-
-    def boom(*args, **kwargs):
-        raise RuntimeError("yazı tipi yok")
-
-    monkeypatch.setattr(summary_pdf, "render", boom)
-    login_as(uid="u1")
-    fid = _ready_file(client, storage, "notlar.txt", b"merhaba dunya", "text/plain")
-    assert client.post(f"/files/{fid}/summary").status_code == 200
-    (result,) = _ai_root_files(client)
-    assert result["name"] == "notlar - özet.txt" and result["mime_type"] == "text/plain"
-    assert client.get(f"/files/{fid}/summary").json()["summary"] == "ÖZET: kısa"  # düz metinden de geri okunur
-
-
-def test_long_summary_text_is_read_back_exactly_from_the_pdf(client, storage, login_as, llm, monkeypatch):
-    long = "Özet: Uzun bir belge.\n\nÖnemli noktalar:\n" + "\n".join(
-        f"- {i}. madde: " + "çok uzun bir cümle ğüşiöç İ " * 8 for i in range(1, 60)
-    )
-    monkeypatch.setattr(summarize, "_chat", lambda system, user, max_tokens=None: long)
-    login_as(uid="u1")
-    fid = _ready_file(client, storage, "a.txt", b"merhaba dunya", "text/plain")
-    assert client.post(f"/files/{fid}/summary").json()["summary"] == long.strip()
-    out = client.get(f"/files/{fid}/summary").json()
-    assert out["summary"] == long.strip() and out["truncated"] is False
-
-
-def test_summary_is_read_from_page_text_when_the_pdf_has_no_hidden_summary(
-    client, storage, login_as, llm, monkeypatch, session_factory
-):
-    # Bu sürümden önce yazılmış (görünmez özet alanı olmayan) PDF'ler: metin sayfalardan okunur, başlık atılır.
-    from app import ai_results
-
-    monkeypatch.setattr(ai_results, "_with_summary", lambda pdf, summary: pdf)
-    login_as(uid="u1")
-    fid = _ready_file(client, storage, "a.txt", b"merhaba dunya", "text/plain")
-    client.post(f"/files/{fid}/summary")
-    summary = client.get(f"/files/{fid}/summary").json()["summary"]
-    assert "kısa" in summary and "Arkive ile özetlenmiştir" not in summary and "Kaynak dosya" not in summary
-
-
-# --- Telefonun ürettiği PDF ------------------------------------------------------------------------------
-
-
-def _b64(data: bytes) -> str:
-    import base64
-
-    return base64.b64encode(data).decode()
-
-
-def test_local_summary_stores_the_pdf_made_on_the_phone_as_is(client, storage, login_as, llm):
-    login_as(uid="u1")
-    fid = _ready_file(client, storage, "notlar.txt", b"merhaba dunya", "text/plain")
-    phone_pdf = _make_pdf_with_text("Telefonda uretilen PDF")
-    r = client.put(
-        f"/files/{fid}/summary", json={"summary": "Özet: telefonda", "model": "m", "pdf_base64": _b64(phone_pdf)}
-    )
-    assert r.status_code == 200
-    (result,) = _ai_root_files(client)
-    assert result["name"] == "notlar - özet.pdf" and result["mime_type"] == "application/pdf"
-    stored = storage.contents[f"{client.get('/me').json()['id']}/{result['id']}"]
-    assert result["size"] == len(stored)
-    # Görünüm telefondaki gibi kalır; yalnızca özetin metni görünmez bir alan olarak eklenir.
-    assert _pdf_text(stored) == _pdf_text(phone_pdf)
-    out = client.get(f"/files/{fid}/summary").json()
-    assert out["result_file_id"] == result["id"] and out["summary"] == "Özet: telefonda"
-
-
-@pytest.mark.parametrize(
-    "bad",
-    ["###", _b64(b"bu pdf degil"), _b64(b"%PDF-1.4 bozuk"), _b64(b"")],
-)
-def test_invalid_phone_pdf_falls_back_to_the_server_rendered_pdf(client, storage, login_as, llm, bad):
-    login_as(uid="u1")
-    fid = _ready_file(client, storage, "notlar.txt", b"merhaba dunya", "text/plain")
-    r = client.put(f"/files/{fid}/summary", json={"summary": "Özet: sunucu üretir", "pdf_base64": bad})
-    assert r.status_code == 200
-    (result,) = _ai_root_files(client)
-    data = storage.contents[f"{client.get('/me').json()['id']}/{result['id']}"]
-    assert result["mime_type"] == "application/pdf" and "sunucu üretir" in _pdf_text(data)
-
-
-def test_oversized_phone_pdf_is_ignored(client, storage, login_as, llm, monkeypatch):
-    from app import ai_results
-
-    monkeypatch.setattr(ai_results, "MAX_CLIENT_PDF_BYTES", 10)
-    login_as(uid="u1")
-    fid = _ready_file(client, storage, "notlar.txt", b"merhaba dunya", "text/plain")
-    client.put(f"/files/{fid}/summary", json={"summary": "Özet: kısa", "pdf_base64": _b64(_make_pdf_with_text("x"))})
-    (result,) = _ai_root_files(client)
-    data = storage.contents[f"{client.get('/me').json()['id']}/{result['id']}"]
-    assert "kısa" in _pdf_text(data)
-
-
 def test_chat_disables_thinking_and_drops_think_blocks(monkeypatch):
     monkeypatch.setattr(settings, "llm_base_url", "http://llm.test/v1")
     monkeypatch.setattr(settings, "llm_model", "qwen")
@@ -1044,6 +737,7 @@ def test_chat_disables_thinking_and_drops_think_blocks(monkeypatch):
     assert sent["url"] == "http://llm.test/v1/chat/completions"
     assert sent["payload"]["chat_template_kwargs"] == {"enable_thinking": False}
     assert sent["payload"]["stream"] is True
+
 
 
 # --- İptal: istemci gidince özetleme durur, süren model çağrısı kesilir ----------------------------------------------
@@ -1129,7 +823,7 @@ def test_cancelled_summary_marks_the_attempt_failed(client, storage, login_as, l
     r = client.post(f"/files/{fid}/summary")
     assert r.status_code == 499
     (row,) = _ai_rows(session_factory)
-    assert row.status == "failed" and row.model is None
+    assert row.status == "failed" and row.result is None
     assert _file(client, fid)["has_summary"] is False
 
 
@@ -1147,7 +841,7 @@ def slow_summary(monkeypatch):
         while not state["release"].is_set():
             summarize._check_cancelled()
             time.sleep(0.01)
-        return "ÖZET: uzun sürdü"
+        return "Bu belge uzun sürdü."
 
     monkeypatch.setattr(summarize, "summarize", slow)
     yield state
@@ -1194,9 +888,9 @@ def test_summary_keeps_running_after_the_app_disconnects(
     assert summary_jobs._jobs  # iş durmadı: sunucuda sürüyor
     slow_summary["release"].set()
     row = _wait_for_status(session_factory, "done")
-    assert row.result_file_id is not None
+    assert row.result == "Bu belge uzun sürdü."
     out = client.get(f"/files/{fid}/summary").json()
-    assert out["summary"] == "ÖZET: uzun sürdü" and _file(client, fid)["has_summary"] is True
+    assert out["summary"] == "Bu belge uzun sürdü." and _file(client, fid)["has_summary"] is True
 
 
 def test_reconnecting_joins_the_running_summary_instead_of_starting_again(
@@ -1215,9 +909,9 @@ def test_reconnecting_joins_the_running_summary_instead_of_starting_again(
     time.sleep(0.2)
     slow_summary["release"].set()
     second.join(5)
-    assert answer["r"].status_code == 200 and answer["r"].json()["summary"] == "ÖZET: uzun sürdü"
+    assert answer["r"].status_code == 200 and answer["r"].json()["summary"] == "Bu belge uzun sürdü."
     assert slow_summary["calls"] == 1  # ikinci istek yeni özetleme başlatmadı
-    assert len(_ai_rows(session_factory)) == 1 and len(_ai_root_files(client)) == 1
+    assert len(_ai_rows(session_factory)) == 1 and len(_summaries(client)) == 1
 
 
 def test_join_only_never_starts_a_new_summary(client, storage, login_as, llm, session_factory):
@@ -1229,7 +923,7 @@ def test_join_only_never_starts_a_new_summary(client, storage, login_as, llm, se
     # Özet varsa katılma isteği kayıtlı özeti döndürür.
     client.post(f"/files/{fid}/summary")
     r = client.post(f"/files/{fid}/summary", json={"join_only": True})
-    assert r.status_code == 200 and r.json()["summary"] == "ÖZET: kısa"
+    assert r.status_code == 200 and r.json()["summary"] == SUMMARY
 
 
 def test_join_only_waits_for_the_running_summary(
@@ -1243,7 +937,7 @@ def test_join_only_waits_for_the_running_summary(
     assert slow_summary["started"].wait(2)
     threading.Timer(0.2, slow_summary["release"].set).start()
     r = client.post(f"/files/{fid}/summary", json={"join_only": True})
-    assert r.status_code == 200 and r.json()["summary"] == "ÖZET: uzun sürdü" and slow_summary["calls"] == 1
+    assert r.status_code == 200 and r.json()["summary"] == "Bu belge uzun sürdü." and slow_summary["calls"] == 1
 
 
 def test_cancel_endpoint_stops_the_running_summary(
@@ -1257,11 +951,11 @@ def test_cancel_endpoint_stops_the_running_summary(
     assert slow_summary["started"].wait(2)
     assert client.post(f"/files/{fid}/summary/cancel").status_code == 204
     row = _wait_for_status(session_factory, "failed")
-    assert row.result_file_id is None and _ai_root_files(client) == []
+    assert row.result is None and _summaries(client) == []
     assert _file(client, fid)["has_summary"] is False
     # Durdurulan dosya yeniden özetlenebilir.
     slow_summary["release"].set()
-    assert client.post(f"/files/{fid}/summary").json()["summary"] == "ÖZET: uzun sürdü"
+    assert client.post(f"/files/{fid}/summary").json()["summary"] == "Bu belge uzun sürdü."
 
 
 def test_cancel_that_arrives_before_the_job_starts_prevents_it(client, storage, login_as, llm, session_factory):
@@ -1298,134 +992,70 @@ def test_summaries_left_processing_by_a_restart_are_marked_failed(client, storag
         assert ai_results.fail_unfinished(db) == 1
         assert db.query(AIResult).one().status == "failed"
 
-
-# --- Ders notu: konu başlıkları ve kod blokları aynen korunur ---------------------------------------------------------
-
-_KOD = 'int i = 1;\nwhile (i <= 100) {\n    System.out.println(i);\n    i++;\n}'
+# --- Özet tek paragraftır ---------------------------------------------------------------------------------------------
 
 
-def test_code_blocks_keep_indentation_and_become_one_block():
-    from app import summary_pdf
-
-    blocks = summary_pdf.parse_blocks(f"## while\n- Koşul doğruyken çalışır.\n```java\n{_KOD}\n```\nSon cümle.")
-    assert blocks == [
-        ("heading", "while", ""),
-        ("bullet", "Koşul doğruyken çalışır.", "•"),
-        ("code", _KOD, ""),
-        ("paragraph", "Son cümle.", ""),
-    ]
-    assert summary_pdf.parse_blocks("```\nbitmeyen kod")[0] == ("code", "bitmeyen kod", "")  # kesilmiş model çıktısı
+def test_model_answer_is_turned_into_one_paragraph():
+    p = summarize._paragraph
+    assert p("Özet: Bu belge bir rapordur.") == "Bu belge bir rapordur."
+    assert p("**Özet:** Bu belge\nbir rapordur.\n\nSonuçları da içerir.") == "Bu belge bir rapordur. Sonuçları da içerir."
+    assert p("## Başlık\n- Bu belge bir maddedir.\n- İkinci madde.") == "Başlık Bu belge bir maddedir. İkinci madde."
+    assert p("Bu belge bir rapordur. Sonuçları da yarı") == "Bu belge bir rapordur."   # yarıda kesilen cümle düşer
+    assert p("This document is a report.") == "This document is a report."
 
 
-def test_pdf_renders_code_blocks_with_monospace_text():
-    from app import summary_pdf
-
-    pdf = summary_pdf.render("ders.pdf", f"## while\n```\n{_KOD}\n```")
-    text = _pdf_text(pdf)
-    assert "while (i <= 100) {" in text and "i++;" in text and "```" not in text
-
-
-def test_lecture_notes_are_joined_as_sections_not_rewritten(monkeypatch, llm):
-    """Bölüm özetleri konu başlığı ve kod içeriyorsa model onları yeniden yazmaz; alt alta konur, kod bozulmaz."""
-    calls = []
-
-    def fake_chat(system, user, max_tokens=None):
-        calls.append(user[:40])
-        if "BÖLÜM:" in user:
-            n = user.split(". bölümüdür")[0].split()[-1].split("/")[0]
-            return f"## Konu {n}\n- Kural {n}.\n```java\n{_KOD}\n```"
-        if user.startswith(summarize._DOC_ASK[:30]):
-            return "Java döngüleri üzerine ders sunumu."
-        return "Önemli noktalar:\n- while'da sayaç artırılmazsa sonsuz döngü olur."
-
-    monkeypatch.setattr(summarize, "_chat", fake_chat)
-    text = ("Döngü konusu bir ders cümlesidir. " * 40 + "\n") * 40
-    out = summarize.summarize_text(text)
-    parts = summarize._chunks(text)
-    assert len(parts) > 1
-    assert out.startswith("Özet: Java döngüleri üzerine ders sunumu.")
-    assert out.count(_KOD) == len(parts)                      # her bölümün kodu aynen duruyor
-    assert out.index("## Konu 1") < out.index("## Konu 2")   # sıra korunuyor
-    assert out.rstrip().endswith("sonsuz döngü olur.") and "Önemli noktalar:" in out
-    assert len(calls) == len(parts) + 2                      # bölümler + (ne olduğu, önemli noktalar); birleştirme yok
+def test_answer_without_a_paragraph_is_an_empty_answer(monkeypatch):
+    monkeypatch.setattr(summarize, "_chat", lambda system, user, max_tokens=None: "**Özet:**\n- ")
+    with pytest.raises(summarize.SummaryError) as error:
+        summarize.summarize(summarize.Extracted(text="Kısa bir metin."))
+    assert error.value.status_code == 502
 
 
-def test_repeated_heading_at_a_chunk_boundary_is_written_once():
-    out = summarize._join_sections(["## for\n- a", "## For\n- b", "## break\n- c"])
-    assert out == "## for\n- a\n\n- b\n\n## break\n- c"
-
-
-_DERS = (
-    "Döngüler\nwhile döngüsü koşul doğru olduğu sürece çalışır.\n"
-    "int i = 1;\nwhile (i <= 3) {\nSystem.out.println(i);\ni.+;\n}\n1\n2\n3\n"
-    + "Bu satır döngü konusunun açıklamasıdır. " * 400
-)
-
-
-def test_lecture_code_is_copied_by_the_server_not_written_by_the_model(monkeypatch, llm):
-    """Model yalnızca [KOD-n] işaretini yazar; özetteki kod metindeki koddur (bozuk "i.+" düzeltilmiş, çıktısıyla)."""
+def test_long_document_notes_are_merged_into_one_paragraph(monkeypatch):
     prompts = []
 
     def fake_chat(system, user, max_tokens=None):
-        prompts.append(user)
-        if "BÖLÜM:" in user or user.rstrip().endswith("BELGE:") or "BELGE:" in user[:3000]:
-            return "## Döngüler\n- while koşul doğruyken çalışır.\n- Bu örnek 1, 2, 3 yazar.\n[KOD-1]"
-        if user.startswith(summarize._DOC_ASK[:30]):
-            return "Java döngü dersi."
-        return "Önemli noktalar:\n- Sayaç artırılmazsa sonsuz döngü olur."
+        prompts.append((user, max_tokens))
+        if "BÖLÜM:" in user:
+            return "Bu bölümde döngüler anlatılıyor."
+        return "Bu belge döngüleri anlatan bir ders notudur.\n\nÖrnekler de içerir."
 
     monkeypatch.setattr(summarize, "_chat", fake_chat)
-    out = summarize.summarize_text(_DERS)
-    assert "```\nint i = 1;\nwhile (i <= 3) {\n    System.out.println(i);\n    i++;\n}\n// Çıktı: 1, 2, 3\n```" in out
-    assert "[KOD-" not in out and out.count("```") == 2
-    assert any("[KOD-1]\nint i = 1;" in p for p in prompts)       # model kodu görür
-    assert not any("[KOD-1]" in p and "```" in p for p in prompts)  # ama kod bloğu yazması istenmez
+    text = ("Döngü konusu bir ders cümlesidir. " * 40 + "\n") * 40
+    out = summarize.summarize(summarize.Extracted(text=text))
+    parts = summarize._chunks(text)
+    assert len(parts) > 1 and len(prompts) == len(parts) + 1
+    assert all(tokens == summarize.PART_MAX_TOKENS for _, tokens in prompts[:-1])
+    merge, tokens = prompts[-1]
+    assert tokens == summarize.FINAL_MAX_TOKENS and merge.count("Bu bölümde döngüler anlatılıyor.") == len(parts)
+    assert out == "Bu belge döngüleri anlatan bir ders notudur. Örnekler de içerir."
 
 
-def test_code_the_model_forgot_is_still_in_the_summary(monkeypatch, llm):
-    monkeypatch.setattr(summarize, "_chat", lambda system, user, max_tokens=None: "## Konu\n- Yalnızca açıklama.")
-    out = summarize.summarize_text("Giriş.\nint a = 1;\nSystem.out.println(a);\n")
-    assert "System.out.println(a);" in out and "[KOD" not in out
-
-
-def test_cut_off_last_key_point_is_dropped():
-    assert summarize._drop_cut_item("Önemli noktalar:\n1. Tam madde.\n2. Bir diğeri.\n3. Yarım kal") == (
-        "Önemli noktalar:\n1. Tam madde.\n2. Bir diğeri."
-    )
-    assert summarize._drop_cut_item("Önemli noktalar:\n1. Tam.\n2. Tam da.") == "Önemli noktalar:\n1. Tam.\n2. Tam da."
-
-
-def test_pdf_inline_code_is_monospace_and_keeps_its_symbols():
-    from app import summary_pdf
-
-    assert summary_pdf._inline("yıldız `*` basılır **önemli**") == (
-        'yıldız <font name="LibMono">*</font> basılır <b>önemli</b>'
-    )
-    text = _pdf_text(summary_pdf.render("a.pdf", "- Yıldız (`*`) ve `i++` yazılır."))
-    assert "`" not in text and "(*)" in text and "i++" in text
-
-
-def test_overview_sentence_is_written_from_topic_titles_and_never_cut_mid_sentence(monkeypatch, llm):
-    seen = {}
+def test_many_notes_are_shortened_in_groups_before_the_final_paragraph(monkeypatch):
+    monkeypatch.setattr(summarize, "MERGE_CHARS", 100)
+    asks = []
 
     def fake_chat(system, user, max_tokens=None):
-        if "BÖLÜM:" in user:
-            n = user.split(". bölümüdür")[0].split()[-1].split("/")[0]
-            return f"## Konu {n}\n- Bu örnek şunu gösterir ve çok uzun bir açıklama yazar.\n[KOD-9]"
-        if user.startswith(summarize._DOC_ASK[:30]):
-            seen["ask"] = user
-            return "Java döngü dersidir. Kapsadığı konular arasında dizi ve"
-        return "Önemli noktalar:\n- Madde."
+        asks.append(user)
+        return "Kısa not." if user.startswith(summarize._GROUP_ASK[:30]) else "Bu belge uzundur."
 
     monkeypatch.setattr(summarize, "_chat", fake_chat)
-    out = summarize.summarize_text("Ders cümlesi burada geçer. " * 800)
-    assert out.startswith("Özet: Java döngü dersidir.\n")        # yarım kalan ikinci cümle atıldı
-    assert "- Konu 1" in seen["ask"] and "açıklama" not in seen["ask"]   # modele yalnızca başlıklar verilir
+    out = summarize._merge({f"Bölüm {i}": "x" * 40 for i in range(1, 7)})
+    assert out == "Bu belge uzundur."
+    assert sum(a.startswith(summarize._GROUP_ASK[:30]) for a in asks) >= 2
+
+
+def test_english_summary_asks_for_an_english_paragraph(llm):
+    with summarize.summary_language("en"):
+        summarize.summarize(summarize.Extracted(text="Kısa bir metin."))
+    system, user = llm[-1]
+    assert "Write the summary in English." in system and '"This document"' in user and "İngilizce" in user
 
 
 def test_trim_to_sentence_keeps_a_single_unfinished_sentence():
     assert summarize._trim_to_sentence("Tek cümle ama yarım") == "Tek cümle ama yarım"
     assert summarize._trim_to_sentence("Bir. İki. Üçü yarım") == "Bir. İki."
+
 
 
 # --- Eski Word belgesi (.doc) ------------------------------------------------------------------------------
@@ -1480,7 +1110,7 @@ def test_encrypted_legacy_doc_password_flow(client, storage, login_as, llm, sess
     assert r.status_code == 200, r.text
     assert "Başlık Bir" in llm[-1][1] and "public class A {" in llm[-1][1]
     (row,) = _ai_rows(session_factory)
-    assert WORD_PASSWORD not in str(row.model) and WORD_PASSWORD not in r.text
+    assert WORD_PASSWORD not in str(row.result) and WORD_PASSWORD not in r.text
 
 
 def test_decrypted_legacy_doc_never_touches_the_disk(monkeypatch):
@@ -1609,7 +1239,7 @@ def _make_plus(client, session_factory):
 
 
 def _put_local(client, fid, text="Telefonda üretildi."):
-    return client.put(f"/files/{fid}/summary", json={"summary": text, "model": "yerel"})
+    return client.put(f"/files/{fid}/summary", json={"summary": text})
 
 
 def test_free_plan_cannot_summarize_in_cloud(client, storage, login_as, llm, real_plans):
@@ -1655,7 +1285,7 @@ def test_plus_plan_summarizes_in_cloud_without_limit(client, storage, login_as, 
     fid = _ready_file(client, storage, "bulut.txt", b"bulutta ozetlenecek", "text/plain")
     r = client.post(f"/files/{fid}/summary")
     assert r.status_code == 200, r.text
-    assert r.json()["source"] == "cloud"
+    assert r.json()["summary"] == SUMMARY
 
 
 def test_me_reports_summary_quota(client, storage, login_as, llm, real_plans, session_factory):
@@ -1668,3 +1298,14 @@ def test_me_reports_summary_quota(client, storage, login_as, llm, real_plans, se
     _make_plus(client, session_factory)
     me = client.get("/me").json()
     assert (me["summary_limit"], me["cloud_summary"]) == (None, True)
+
+
+def test_deleting_a_summary_gives_the_free_slot_back(client, storage, login_as, llm, real_plans):
+    login_as(uid="free1")
+    ids = [_ready_file(client, storage, f"n{i}.txt", f"metin {i}".encode(), "text/plain") for i in range(4)]
+    for fid in ids[:3]:
+        _put_local(client, fid)
+    assert _put_local(client, ids[3]).status_code == 402
+    assert client.delete(f"/files/{ids[0]}/summary").status_code == 204
+    assert client.get("/me").json()["summary_count"] == 2
+    assert _put_local(client, ids[3]).status_code == 200

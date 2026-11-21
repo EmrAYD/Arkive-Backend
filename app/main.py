@@ -10,7 +10,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from app import ai_results, i18n
 from app.config import settings
 from app.db import SessionLocal
-from app.routers import files, folders, me, trash
+from app.routers import files, folders, me, summaries, trash
 from app.storage import StorageError, get_optional_storage
 from app.trash import purge_expired
 
@@ -61,6 +61,7 @@ app.add_middleware(i18n.LanguageMiddleware)
 app.include_router(me.router)
 app.include_router(folders.router)
 app.include_router(files.router)
+app.include_router(summaries.router)
 app.include_router(trash.router)
 
 

@@ -231,7 +231,7 @@ class FileUpdate(BaseModel):
 
 
 class FileOut(BaseModel):
-    model_config = ConfigDict(from_attributes=True, populate_by_name=True)
+    model_config = ConfigDict(from_attributes=True)
 
     id: uuid.UUID
     folder_id: uuid.UUID | None
@@ -243,22 +243,23 @@ class FileOut(BaseModel):
     created_at: datetime
     # Dosyanın (ya da aynı içerikli bir kopyasının) yapay zeka özeti var mı. Uygulamada AI düğmesi buna göre dolu görünür.
     has_summary: bool = False
-    # Dosya "AI Sonuçlarım" sayfasında (yapay zekanın ürettiği bir sonuç). Bu dosyalar özetlenmez. Veritabanında
-    # `files.is_ai_result`; uygulama eski adıyla okuduğu için yanıtta `in_ai_results` olarak döner.
-    in_ai_results: bool = Field(default=False, validation_alias="is_ai_result")
 
 
 class SummaryOut(BaseModel):
-    """Dosyanın yapay zeka özeti. [source]: 'local' (telefonda) ya da 'cloud' (sunucuda üretildi).
-    [truncated]: dosya çok uzun olduğu için yalnızca ilk bölümü özetlendi (yeni üretilen özetlerde)."""
+    """Dosyanın yapay zeka özeti: belgenin ne olduğunu ve neleri içerdiğini anlatan tek paragraf.
+    [truncated]: dosya çok uzun olduğu için yalnızca ilk bölümü özetlendi (özetin sonunda bunu söyleyen bir not da var)."""
 
     summary: str
-    source: str
-    model: str | None = None
     truncated: bool = False
-    # Özetin "<ad> - özet.pdf" dosyası (AI Sonuçlarım); uygulama özet düğmesine basılınca bu dosyanın ön izlemesini açar.
-    result_file_id: uuid.UUID | None = None
     created_at: datetime
+
+
+class SummaryItemOut(SummaryOut):
+    """AI Sonuçlarım sayfasındaki bir özet (GET /summaries). [file]: özetin kaynak dosyası; uygulama öğeyi bu dosyanın
+    adıyla ("<ad> özeti") gösterir."""
+
+    id: uuid.UUID
+    file: FileOut
 
 
 class SummarizeIn(BaseModel):
@@ -266,8 +267,6 @@ class SummarizeIn(BaseModel):
     (DOCX, DOC) içindir, bu istek süresince bellekte kalır, kaydedilmez ve günlüğe yazılmaz."""
 
     password: str | None = Field(default=None, max_length=256, repr=False)
-    # Özet PDF'inin şablonu (summary_pdf.TEMPLATES kimliği); bilinmiyorsa/boşsa varsayılan kullanılır.
-    template: str | None = Field(default=None, max_length=32)
     # Yalnızca süren işe katıl (uygulama yeniden açılınca): kayıtlı özet ya da süren iş yoksa yeni özetleme başlatılmaz,
     # 404 döner (`detail.code`: no_running_summary).
     join_only: bool = False
@@ -276,16 +275,9 @@ class SummarizeIn(BaseModel):
 
 
 class SummaryIn(BaseModel):
-    """Telefonda üretilen özetin sunucuya kaydı (PUT /files/{id}/summary)."""
+    """Telefonda üretilen özetin sunucuya kaydı (PUT /files/{id}/summary): tek paragraflık özet metni."""
 
     summary: str
-    model: str | None = Field(default=None, max_length=255)
-    template: str | None = Field(default=None, max_length=32)  # bkz. SummarizeIn.template
-    # Telefonun kendi ürettiği özet PDF'i (base64). Geçerliyse sunucu PDF üretmez, bunu olduğu gibi saklar; yoksa ya da
-    # geçersizse özet metninden kendisi üretir. Üst sınır ~5 MB'lık PDF'e denk gelir.
-    pdf_base64: str | None = Field(default=None, max_length=7_000_000, repr=False)
-    # Özetin dili ("tr" / "en"): sunucu PDF'i kendisi üretirse başlıkları ve sonuç dosyasının adı bu dilde olur.
-    language: str | None = Field(default=None, max_length=8)
 
     @field_validator("summary")
     @classmethod
@@ -293,7 +285,7 @@ class SummaryIn(BaseModel):
         value = value.strip()
         if not value:
             raise ValueError("Özet boş olamaz")
-        if len(value) > 20_000:
+        if len(value) > 5_000:
             raise ValueError("Özet çok uzun")
         return value
 

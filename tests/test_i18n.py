@@ -6,7 +6,7 @@ import pytest
 
 from app import i18n, summarize
 from app.config import settings
-from tests.test_summary import _ai_root_files, _pdf_text, _ready_file
+from tests.test_summary import _ready_file
 
 APP = pathlib.Path(__file__).resolve().parent.parent / "app"
 EN = {"Accept-Language": "en"}
@@ -133,7 +133,7 @@ def english_llm(monkeypatch):
 
     def fake_chat(system, user, max_tokens=None):
         calls.append((system, user))
-        return "Summary: short\n\nKey points:\n- one"
+        return "This document is a short note."
 
     monkeypatch.setattr(summarize, "_chat", fake_chat)
     return calls
@@ -145,14 +145,12 @@ def test_cloud_summary_is_written_in_the_requested_language(client, storage, log
     r = client.post(f"/files/{fid}/summary", json={"language": "en"})
     assert r.status_code == 200, r.text
     system, user = english_llm[0]
-    assert "İngilizce" in user and "Türkçe" not in user
-    assert "Write the whole summary in English." in system and '"Key points:"' in system
-    (result,) = _ai_root_files(client)
-    assert result["name"] == "notes - summary.pdf"
-    text = _pdf_text(storage.contents[f"{client.get('/me').json()['id']}/{result['id']}"])
-    assert "Summarized with Arkive" in text and "Source file: notes.txt" in text and "Page 1" in text
-    assert "Arkive ile özetlenmiştir" not in text
-    assert client.get(f"/files/{fid}/summary").json()["summary"] == "Summary: short\n\nKey points:\n- one"
+    assert "İngilizce" in user and "Türkçe" not in user and '"This document"' in user
+    assert "Write the summary in English." in system
+    assert r.json()["summary"] == "This document is a short note."
+    assert client.get(f"/files/{fid}/summary").json()["summary"] == "This document is a short note."
+    (item,) = client.get("/summaries").json()
+    assert item["summary"] == "This document is a short note." and item["file"]["name"] == "notes.txt"
 
 
 def test_summary_language_defaults_to_the_request_language(client, storage, login_as, plus, english_llm):
@@ -164,7 +162,7 @@ def test_summary_language_defaults_to_the_request_language(client, storage, logi
     other = _ready_file(client, storage, "b.txt", b"baska bir metin", "text/plain")
     assert client.post(f"/files/{other}/summary", json={"language": "tr"}, headers=EN).status_code == 200
     system, user = english_llm[-1]
-    assert "Türkçe" in user and system == summarize.SYSTEM_PROMPT
+    assert "Türkçe" in user and '"Bu belge"' in user and system == summarize.SYSTEM_PROMPT
 
 
 def test_english_truncated_note_is_recognized(client, storage, login_as, plus, english_llm, monkeypatch):
@@ -174,26 +172,6 @@ def test_english_truncated_note_is_recognized(client, storage, login_as, plus, e
     out = client.post(f"/files/{fid}/summary", json={"language": "en"}).json()
     assert out["truncated"] is True and out["summary"].endswith("only its first part was summarized.)")
     assert client.get(f"/files/{fid}/summary").json()["truncated"] is True
-
-
-def test_phone_summary_without_pdf_gets_english_labels(client, storage, login_as):
-    login_as(uid="u1")
-    fid = _ready_file(client, storage, "notes.txt", b"merhaba dunya", "text/plain")
-    r = client.put(
-        f"/files/{fid}/summary", json={"summary": "Summary: written on the phone.", "model": "m", "language": "en"}
-    )
-    assert r.status_code == 200, r.text
-    (result,) = _ai_root_files(client)
-    assert result["name"] == "notes - summary.pdf"
-    text = _pdf_text(storage.contents[f"{client.get('/me').json()['id']}/{result['id']}"])
-    assert "Summarized with Arkive" in text and "Summary" in text and "written on the phone." in text
-
-
-def test_english_pdf_text_is_cleaned_like_the_turkish_one():
-    from app.ai_results import _clean_summary_text
-
-    raw = "Summarized with Arkive\nSource file: notes.txt\nSummary: short\nKey points:\n- one\nPage 1\n"
-    assert _clean_summary_text(raw) == "Summary: short\nKey points:\n- one"
 
 
 def test_unknown_summary_language_falls_back_to_turkish():

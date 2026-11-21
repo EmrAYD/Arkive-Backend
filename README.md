@@ -90,7 +90,7 @@ Hepsi `Authorization: Bearer <Firebase token>` ister (`/health` hariç). Etkile�
 |---|---|
 | `GET /me` | Giriş yapan kullanıcının profili, geçerli planı (`plan_name`), toplam sınırı (`storage_limit`) ve kullanımı (`used_storage`), hepsi bayt. İlk çağrıda kullanıcı veritabanına eklenir |
 | `POST /folders` | Klasör oluşturur: `{"name", "parent_id"?, "location"?, "color"?, "emoji"?, "favorite"?}`. `parent_id` boşsa kök klasör |
-| `GET /folders?location=home` | Ana sayfanın kök klasörleri (`location=ai_results` → AI sonuçları sayfası) |
+| `GET /folders?location=home` | Ana sayfanın kök klasörleri (klasörler yalnızca ana sayfadadır) |
 | `GET /folders?parent_id=<id>` | Bir klasörün içindeki (tek seviye) alt klasörler |
 | `GET /folders/{id}` | Tek klasör |
 | `PATCH /folders/{id}` | Günceller: `{"name"?, "color"?, "emoji"?, "favorite"?, "parent_id"?}`. Gönderilmeyen alan değişmez; `"color": null` rengi, `"emoji": null` (ya da boş metin) emojiyi siler. `emoji`: klasör simgesinin ortasında gösterilen tek bir emoji (en çok 16 karakter; düz harf/rakam, boşluk kabul edilmez). `parent_id` ile klasör (içindekilerle birlikte) taşınır, `null` = ana sayfanın en üstü; yalnızca `home` klasörleri taşınır, kendi içine/alt klasörüne taşınamaz (400), hedefte aynı ad varsa 409 |
@@ -111,13 +111,18 @@ Hepsi `Authorization: Bearer <Firebase token>` ister (`/health` hariç). Etkile�
 | `POST /trash/restore` | `{"file_ids"?, "folder_ids"?}` geri yükler. Özgün klasör yoksa/çöpteyse en üste döner; klasör adı doluysa "Ad (geri yüklendi)" olur. `{"count"}` döner |
 | `POST /trash/delete` | `{"file_ids"?, "folder_ids"?}` seçilenleri **kalıcı** siler (RustFS nesneleri + kullanım sayacı) |
 | `DELETE /trash` | Çöp kutusunu boşaltır |
-| `GET /files/{id}/summary` | Dosyanın kayıtlı yapay zeka özeti `{summary, source, model, created_at}`; yoksa 404. Dosya nesnelerinde `has_summary` alanı da vardır (uygulamada AI düğmesi buna göre dolu/boş) |
-| `POST /files/{id}/summary` | Dosyayı **sunucudaki yapay zekayla özetler ve kaydeder** → `{summary, source:"cloud", model, truncated, created_at}`. Dosyanın (ya da **aynı içerikli** bir kopyasının) özeti zaten varsa yeniden üretilmez, kayıtlı özet döner. Metin, PDF ve DOCX dosyaları (`SUMMARY_FILE_KINDS`). Özet iki yere yazılır: ER diyagramındaki `ai_results` tablosu (tek saklama yeri) ve **AI Sonuçlarım sayfasının en üstüne `<ad> - özet.txt` dosyası** (`files.is_ai_result`; indirilebilir, silinebilir, kotadan düşer, isteğe bağlı AI Sonuçlarım klasörlerine taşınabilir) (`ai_results`: bulutta `processing` → `done`/`failed`, telefonda doğrudan `done`; `result` JSON: özet metni, kaynak, model, sonuç dosyası). Özet yanıtı `result_file_id` ile .txt dosyasını gösterir (uygulama düğmeye basınca doğrudan bunun ön izlemesini açar); bu dosya çöp kutusundan da silinince (`ai_results.result_file_id` FK CASCADE) özet kaydı silinir ve dosya yeniden özetlenebilir, çöpteyken özet geçerlidir. Sonuç dosyaları yeniden özetlenemez (415), `FileOut.in_ai_results` ile işaretlenir. `GET /files?location=ai_results` bu sayfanın en üstündeki dosyaları listeler 415: desteklenmeyen tür, 413: çok büyük, 422: metin çıkarılamadı, 503: LLM yapılandırılmamış, 502: LLM yanıt vermedi. Uygulama bunu yalnızca dosya telefonda özetlenemeyecek kadar büyük/uzun olduğunda ya da ayar "Bulut" olduğunda çağırır |
-| `PUT /files/{id}/summary` | **Telefonda** üretilen özeti kaydeder: `{"summary", "model"?}` (en çok 20 bin karakter). Özet zaten varsa mevcut olan korunur ve o döner |
+| `GET /files/{id}/summary` | Dosyanın kayıtlı yapay zeka özeti `{summary, truncated, created_at}`; yoksa 404. Dosya nesnelerinde `has_summary` alanı da vardır (uygulamada AI düğmesi buna göre dolu/boş) |
+| `POST /files/{id}/summary` | Dosyayı **sunucudaki yapay zekayla özetler ve kaydeder** → `{summary, truncated, created_at}`. Özet, belgenin ne olduğunu ve neleri içerdiğini anlatan **tek paragraftır** ("Bu belge … içeriyor"); uygulama onu açılır pencerede gösterir. Ayrı bir dosya oluşturulmaz, özetin metni `ai_results.result`'tadır. Dosyanın (ya da **aynı içerikli** bir kopyasının) özeti zaten varsa yeniden üretilmez, kayıtlı özet döner. Gövde (isteğe bağlı): `{"password"?, "language"?: "tr"/"en", "join_only"?}`. Plus'a özel (ücretsiz planda 402 `plus_required`). 415: desteklenmeyen tür, 413: çok büyük, 422: metin çıkarılamadı, 423: parola gerekli/yanlış, 503: LLM yapılandırılmamış, 502: LLM yanıt vermedi |
+| `PUT /files/{id}/summary` | **Telefonda** (cihazdaki yapay zekayla) üretilen özeti kaydeder: `{"summary"}` (en çok 5 bin karakter). Özet zaten varsa mevcut olan korunur ve o döner. Ücretsiz planda en çok 3 özet (402 `summary_limit`) |
+| `DELETE /files/{id}/summary` | Dosyanın (ve aynı içerikli kopyalarının) özetini siler; dosya yeniden özetlenebilir, ücretsiz plandaki hak geri gelir. Özet yoksa 404 |
+| `POST /files/{id}/summary/cancel` | Süren bulut özetlemesini durdurur |
+| `GET /summaries` | **AI Sonuçlarım** sayfası: tamamlanmış özetler, en yenisi önce → `[{id, summary, truncated, created_at, file}]`. `file` özetin kaynak dosyasıdır; uygulama öğeyi "<ad> özeti" diye gösterir. Kaynak dosyası çöpteki özet, dosya geri yüklenene kadar listelenmez |
 
 ## Bulut yapay zeka özetleme
 
-**Özetler `ai_results` tablosunda saklanır** (kaynak dosya + durum + `result` JSON) ve dosyanın **içeriğine** (`files.content_hash`, SHA-256) bağlıdır: aynı kullanıcının aynı içerikli bir dosyası için tamamlanmış (`done`) sonuç varsa özet hazırdır. Bu yüzden aynı içerik başka adla/yeniden yüklenince yükleme biter bitmez `has_summary: true` olur ve tekrar özetlenmez. İçerik özeti yalnızca özetlenebilir türlerde (yükleme tamamlanınca ya da ilk özetlemede) hesaplanır. Kaynak dosya kalıcı silinse bile özet kaydı ve `<ad> - özet.txt` dosyası **kalır** (`ai_results.file_id` FK `SET NULL`, eşleşme `ai_results.content_hash` üzerinden); aynı içerik yeniden yüklenince düğme dolu gelir ve tekrar özetlenmez. Kayıt yalnızca sonuç dosyası kalıcı silinince (ya da başarısız/devam eden bir kayıtsa kaynak silinince) silinir; özetler kullanıcıya özeldir, kullanıcılar arasında paylaşılmaz.
+**Özetler `ai_results` tablosunda saklanır** (ER diyagramındaki gibi: `id`, `status`, `result` = özet paragrafı, `date`, `file_id`; ayrıca `content_hash`) ve dosyanın **içeriğine** (`files.content_hash`, SHA-256) bağlıdır: aynı kullanıcının aynı içerikli bir dosyası için tamamlanmış (`done`) özet varsa özet hazırdır. Bu yüzden aynı içerik başka adla yeniden yüklenince yükleme biter bitmez `has_summary: true` olur ve tekrar özetlenmez. İçerik özeti yalnızca özetlenebilir türlerde (yükleme tamamlanınca ya da ilk özetlemede) hesaplanır. Kaynak dosya kalıcı silinirken aynı içerikli başka bir dosya varsa özet ona devredilir; yoksa özet de silinir (`ai_results.file_id` FK `CASCADE`). Dosya çöpteyken özeti kalır. Özetler kullanıcıya özeldir, kullanıcılar arasında paylaşılmaz.
+
+Uzun belgede önce bölümlerde neler anlatıldığı kısa notlar olarak (paralel) çıkarılır, sonra bunlardan belgenin tamamını anlatan tek paragraf yazdırılır.
 
 `POST /files/{id}/summary` dosyayı depolamadan okur, içeriği çıkarır ve **kendi sunucunuzda çalışan** bir modele özetletir (Gemini/ChatGPT gibi hazır servis kullanılmaz; veri dışarı çıkmaz). Model **OpenAI uyumlu** bir `/chat/completions` ucu sunmalıdır. Önerilen model **Qwen2.5-VL**: hem metni hem sayfa görüntülerini okur.
 
@@ -144,7 +149,7 @@ SUMMARY_FILE_KINDS=text,pdf,docx          # özetlenebilen türler; birini kapat
 ```
 
 **Nasıl çalışır:**
-- **Özetlenen türler** `SUMMARY_FILE_KINDS` ile belirlenir (varsayılan `text,pdf,docx`). Düz metin, DOCX ve metin ağırlıklı PDF: metin çıkarılır (`pypdf`, `python-docx`) ve modele metin olarak verilir. Uzun belgeler 12 bin karakterlik parçalara bölünüp parça parça özetlenir, sonra birleştirilir.
+- **Özetlenen türler** `SUMMARY_FILE_KINDS` ile belirlenir (varsayılan `text,pdf,docx`). Düz metin, DOCX ve metin ağırlıklı PDF: metin çıkarılır (`pymupdf`, `python-docx`) ve modele metin olarak verilir. Uzun belgeler 12 bin karakterlik parçalara bölünür; her parçada neler anlatıldığı kısaca çıkarılır, sonra bunlardan tek paragraf yazılır.
 - **Görsel ağırlıklı ya da taranmış PDF** (iki sayfada bir görselden fazla ve en az 4 görsel, ya da sayfa başına 20'den az kelime): sayfalar resme çevrilip (`pypdfium2`) çıkarılan metinle birlikte Qwen2.5-VL'e verilir; böylece grafikler, tablolar ve taranmış sayfalar da özete girer. Aynı eşikler uygulamadaki `AiPolicy` ile birebir aynıdır. En çok `VISION_MAX_PAGES` (12) sayfa okunur, fazlası kesilir (`truncated: true`); istek başına `VISION_PAGES_PER_REQUEST` (3) sayfa gider.
 - `LLM_VISION=false` ise bu yol kapanır; yazısı olmayan PDF 422 döner.
 - DOCX içindeki görseller şimdilik okunmaz (yalnızca metin).
@@ -178,7 +183,7 @@ Gerçek telefonda test için RustFS `--address 0.0.0.0:9000` ile başlatılmalı
 ## Klasör kuralları
 
 - Klasör yalnızca sahibine görünür. Başkasının klasörü için `404` döner (varlığı bile sızdırılmaz).
-- `location`: `home` (ana sayfa) veya `ai_results`. Yalnızca kök klasörlerde seçilir; alt klasör üst klasörünün konumunu devralır, çelişen konum `400` döner.
+- `location`: yalnızca `home` (ana sayfa). AI Sonuçlarım sayfası klasör değil, özetlerin listesidir (`GET /summaries`); veritabanındaki CHECK kuralı ER'deki `ai_results` değerini yine de kabul eder.
 - Aynı yerde (aynı üst klasör; kökteyse aynı sayfa) aynı ad kullanılamaz, harf büyüklüğü fark etmez → `409`.
 - Ad 1-255 karakter, baştaki/sondaki boşluklar atılır, `/` ve `\` içeremez → `422`.
 - Silme, alt klasörleri ve dosya kayıtlarını veritabanı seviyesinde (`ON DELETE CASCADE`) siler; RustFS nesnelerini ve
@@ -206,7 +211,7 @@ Gerçek telefonda test için RustFS `--address 0.0.0.0:9000` ile başlatılmalı
 | `subscription_plans` | 0005 | Başlangıçta **Free** (toplam 100 MB) ve **Plus** (100 GB) eklenir |
 | `user_subscriptions` | 0006 | Kullanıcı ↔ plan. Aboneliği olan plan silinemez |
 | `payments` | 0007 | Ödemesi olan abonelik silinemez (mali kayıt korunur) |
-| `ai_results` | 0008, 0017, 0018 | `file_id` isteğe bağlı (kaynak silinince `SET NULL`), `content_hash` (indeksli, aynı içerik eşleşmesi), `result_file_id` (özet .txt dosyası, CASCADE), `folder_id` isteğe bağlı; `result` PostgreSQL'de JSONB |
+| `ai_results` | 0008, 0018, 0022 | `file_id` zorunlu (dosya silinince `CASCADE`), `result` = özet paragrafı (metin), `content_hash` (indeksli, aynı içerik eşleşmesi). 0022: özet PDF'leri ve AI Sonuçlarım klasörleri kaldırıldı (`files.is_ai_result`, `ai_results.result_file_id`, `ai_results.model` silindi) |
 | `shares` | 0009 | Kendinle paylaşım yok; aynı dosya aynı kişiyle bir kez paylaşılır |
 
 Silme kuralları: kullanıcı silinirse dosya, klasör, abonelik ve paylaşımları da silinir. Klasör silinirse

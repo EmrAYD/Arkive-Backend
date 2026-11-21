@@ -26,8 +26,9 @@ def max_file_size(plan_name: str) -> int:
 # Yapay zeka özeti sınırları. Veritabanında tutulmaz, özet kaydedilirken kodda denetlenir. Listede olmayan plan Free gibi
 # davranır.
 #  - SUMMARY_LIMIT_BY_PLAN: en çok kaç dosyanın özeti olabilir (ai_results'taki tamamlanmış özetler); None: sınırsız.
-#    Bir özet dosyası kalıcı silinince özet kaydı da silinir ve yeri boşalır.
-#  - CLOUD_SUMMARY_PLANS: bulutta (sunucudaki yapay zekayla) özetleyebilen planlar; diğerleri yalnızca telefonda özetler.
+#    Kullanıcı bir özeti silince (ya da kaynak dosyası kalıcı silinince) yeri boşalır.
+#  - CLOUD_SUMMARY_PLANS: bulutta (sunucudaki yapay zekayla) özetleyebilen planlar; diğerleri yalnızca telefonda (cihazdaki
+#    yapay zekayla) özetler ve özeti PUT /files/{id}/summary ile kaydeder.
 SUMMARY_LIMIT_BY_PLAN: dict[str, int | None] = {
     "Free": 3,
     "Plus": None,

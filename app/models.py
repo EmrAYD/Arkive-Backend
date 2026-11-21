@@ -14,6 +14,7 @@ from sqlalchemy import (
     Integer,
     Numeric,
     String,
+    Text,
     UniqueConstraint,
     Uuid,
     false,
@@ -58,10 +59,13 @@ class User(Base):
 
 
 class FolderLocation(str, enum.Enum):
-    """Klasörün uygulamanın hangi sayfasında görüneceği (ER diyagramındaki Folders.Location)."""
+    """Klasörün uygulamanın hangi sayfasında görüneceği (ER diyagramındaki Folders.Location).
+
+    Klasörler yalnızca ana sayfadadır. "AI Sonuçlarım" sayfası artık dosya ya da klasör değil, özetlerin listesidir
+    (ai_results tablosu); veritabanındaki CHECK kuralı ER'deki 'ai_results' değerini yine de kabul eder.
+    """
 
     home = "home"  # ana sayfa
-    ai_results = "ai_results"  # yapay zekâ sonuçları sayfası
 
 
 class Folder(Base):
@@ -169,9 +173,6 @@ class File(Base):
     # İçeriğin SHA-256 özeti (hex). Yalnızca özetlenebilir türlerde, yükleme tamamlanınca ya da ilk özetlemede hesaplanır.
     # Aynı içerikle yeniden yüklenen dosya aynı özeti paylaşır: özet dosyaya değil (kullanıcı, içerik) çiftine bağlıdır.
     content_hash: Mapped[str | None] = mapped_column(String(64), index=True)
-    # Yapay zekanın ürettiği sonuç dosyası (ör. özet PDF'i) mu? Bu dosyalar "AI Sonuçlarım" sayfasında durur: klasörsüzse
-    # sayfanın en üstünde, aksi halde AI sonuçları klasörlerinin içinde. Normal dosyalar ana sayfada. İkisi birbirine taşınmaz.
-    is_ai_result: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
 
     __table_args__ = (
         CheckConstraint("size >= 0", name="ck_files_size"),
@@ -261,34 +262,29 @@ class Payment(Base):
 
 
 class AIResult(Base):
-    """ER diyagramındaki AI-Results tablosu: bir dosya için üretilen yapay zekâ sonucu.
+    """ER diyagramındaki AI-Results tablosu: bir dosyanın yapay zekâ özeti.
 
-    file_id, sonucun üretildiği kaynak dosyadır; kaynak dosya kalıcı silinince boşalır (SET NULL), kayıt ve sonuç dosyası
-    kalır: aynı içerikle (content_hash) yeniden yüklenen dosya hazır özetle gelir. Sonucun hangi klasörde durduğu sonuç
-    dosyasının (result_file_id) kendi klasörüdür; ayrıca tutulmaz.
+    [result], belgenin ne olduğunu ve neleri içerdiğini anlatan tek paragraflık özettir. Özet dosyaya değil içeriğe
+    bağlıdır: aynı kullanıcının aynı içerikli (content_hash) dosyaları tek özeti paylaşır, aynı dosya yeniden yüklenince
+    özet hazır gelir. Kaynak dosya (file_id) kalıcı silinirken aynı içerikli başka bir dosya varsa kayıt ona devredilir
+    (app.trash); yoksa özet de silinir (ON DELETE CASCADE).
     """
 
     __tablename__ = "ai_results"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
-    file_id: Mapped[uuid.UUID | None] = mapped_column(
-        ForeignKey("files.id", ondelete="SET NULL"), index=True
-    )
-    # Kaynak dosyanın içerik özeti (files.content_hash kopyası). Kaynak silinse de kayıt buradan eşleşir: aynı dosya tekrar
-    # yüklenince yeniden özetlenmez. Sahibi, file_id ya da result_file_id dosyasının kullanıcısıdır.
-    content_hash: Mapped[str | None] = mapped_column(String(64), index=True)
-    # Sonucun dosya olarak kaydedildiği yer (özetlerde "<ad> - özet.pdf"). Bu dosya KALICI silinince (çöp kutusundan da)
-    # satır kendiliğinden silinir ve kaynak dosya yeniden özetlenebilir; çöpteyken özet geçerli sayılır.
-    result_file_id: Mapped[uuid.UUID | None] = mapped_column(
+    file_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("files.id", ondelete="CASCADE"), index=True
     )
+    # pending: sırada | processing: özetleniyor | done: tamamlandı | failed: başarısız
     status: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending")
-    # Özeti üreten model ("Qwen3.5-4B" gibi; telefonda üretilenlerde "... (telefonda)"). Özetin metni burada tutulmaz:
-    # sonuç dosyasındadır (result_file_id), gerektiğinde oradan okunur.
-    model: Mapped[str | None] = mapped_column(String(200))
+    # Özetin metni (tek paragraf). Tamamlanmamış kayıtlarda boştur.
+    result: Mapped[str | None] = mapped_column(Text)
     date: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+    # Kaynak dosyanın içerik özeti (files.content_hash kopyası): aynı içerikli dosyalar bu kaydı paylaşır.
+    content_hash: Mapped[str | None] = mapped_column(String(64), index=True)
 
     __table_args__ = (
         CheckConstraint(
@@ -298,16 +294,15 @@ class AIResult(Base):
 
 
 # Dosyanın özeti var mı: aynı kullanıcının, aynı içerikli (content_hash) bir dosyası için tamamlanmış (done) bir yapay zeka
-# sonucu var mı. Dosya her listelendiğinde bu bilgi sorguyla birlikte gelir (FileOut.has_summary); içerik özeti henüz
-# hesaplanmamış (content_hash boş) dosyalarda false'tur. Özetler yalnızca ai_results tablosunda saklanır.
+# özeti var mı. Dosya her listelendiğinde bu bilgi sorguyla birlikte gelir (FileOut.has_summary); içerik özeti henüz
+# hesaplanmamış (content_hash boş) dosyalarda false'tur.
 _result_owner = aliased(File)
 File.has_summary = column_property(
     exists()
     .where(
         AIResult.content_hash == File.content_hash,
         AIResult.status == "done",
-        # Sonucun sahibi: kaynak dosya (silindiyse sonuç dosyası) kimin ise o.
-        _result_owner.id == func.coalesce(AIResult.file_id, AIResult.result_file_id),
+        _result_owner.id == AIResult.file_id,
         _result_owner.user_id == File.user_id,
     )
     .correlate_except(AIResult, _result_owner)

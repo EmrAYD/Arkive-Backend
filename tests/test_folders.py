@@ -24,27 +24,22 @@ def test_create_root_folder_defaults_to_home(client, login_as):
     assert body["location"] == "home"
 
 
-def test_create_root_folder_in_ai_results(client, login_as):
+def test_folders_can_no_longer_be_created_in_ai_results(client, login_as):
+    # AI Sonuçlarım sayfası artık klasör değil, özetlerin listesidir: klasörler yalnızca ana sayfada.
     login_as(uid="u1")
-    r = _create(client, "Özetler", location="ai_results")
-    assert r.status_code == 201
-    assert r.json()["location"] == "ai_results"
+    assert _create(client, "Özetler", location="ai_results").status_code == 422
+    parent = _create(client, "Belgeler").json()
+    assert _create(client, "Alt", parent_id=parent["id"], location="ai_results").status_code == 422
+    assert client.get("/folders", params={"location": "ai_results"}).status_code == 422
 
 
 def test_child_inherits_parent_location(client, login_as):
     login_as(uid="u1")
-    parent = _create(client, "Özetler", location="ai_results").json()
+    parent = _create(client, "Belgeler").json()
     child = _create(client, "Ekim", parent_id=parent["id"])
     assert child.status_code == 201
-    assert child.json()["location"] == "ai_results"
+    assert child.json()["location"] == "home"
     assert child.json()["parent_id"] == parent["id"]
-
-
-def test_child_with_conflicting_location_is_400(client, login_as):
-    login_as(uid="u1")
-    parent = _create(client, "Belgeler").json()  # home
-    r = _create(client, "Alt", parent_id=parent["id"], location="ai_results")
-    assert r.status_code == 400
 
 
 def test_name_is_trimmed_and_validated(client, login_as):
@@ -71,7 +66,6 @@ def test_same_name_allowed_in_other_places(client, login_as):
     assert _create(client, "Ortak", parent_id=a["id"]).status_code == 201
     assert _create(client, "Ortak", parent_id=b["id"]).status_code == 201  # başka üst klasör
     assert _create(client, "Ortak").status_code == 201  # kökte
-    assert _create(client, "Ortak", location="ai_results").status_code == 201  # başka sayfa
     assert _create(client, "Ortak").status_code == 409  # kökte ikincisi
 
 
@@ -86,13 +80,10 @@ def test_list_roots_by_location(client, login_as):
     login_as(uid="u1")
     _create(client, "b-home")
     _create(client, "A-home")
-    _create(client, "ai-1", location="ai_results")
 
     home = client.get("/folders").json()  # varsayılan: home
     assert [f["name"] for f in home] == ["A-home", "b-home"]  # harf farkı yok sayılarak sıralı
-
-    ai = client.get("/folders", params={"location": "ai_results"}).json()
-    assert [f["name"] for f in ai] == ["ai-1"]
+    assert client.get("/folders", params={"location": "home"}).json() == home
 
 
 def test_list_children_only_one_level(client, login_as):
@@ -347,14 +338,6 @@ def test_move_and_rename_together_checks_new_name_at_destination(client, login_a
     assert _move(client, other["id"], a["id"]).status_code == 409
     r = client.patch(f"/folders/{other['id']}", json={"parent_id": a["id"], "name": "Başka"})
     assert r.status_code == 200 and r.json()["name"] == "Başka"
-
-
-def test_ai_results_folders_cannot_move_or_receive(client, login_as):
-    login_as(uid="u1")
-    ai = _create(client, "Özetler", location="ai_results").json()
-    home = _create(client, "Belgeler").json()
-    assert _move(client, home["id"], ai["id"]).status_code == 400   # hedef AI sonuçları
-    assert _move(client, ai["id"], home["id"]).status_code == 400   # taşınan AI sonuçları
 
 
 def test_move_folder_to_unknown_or_other_users_parent_is_404(client, login_as):

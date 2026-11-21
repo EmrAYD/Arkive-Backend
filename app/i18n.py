@@ -93,24 +93,15 @@ _EN: dict[str, str] = {
     "Depolama alanınız yetersiz.": "You don't have enough storage.",
     # Dosyalar
     "Dosya bulunamadı": "File not found",
-    "Bu klasöre dosya yüklenemez (AI sonuçları klasörlerine yükleme yapılamaz)":
-        "Files can't be uploaded to this folder (uploads aren't allowed in AI results folders)",
     "Bu yükleme tamamlanamaz": "This upload can't be completed",
     "Dosya henüz depolamaya ulaşmamış": "The file hasn't reached storage yet",
     "Yüklenen dosyanın boyutu bildirilenle uyuşmuyor": "The uploaded file's size doesn't match the declared size",
     "Dosya henüz hazır değil": "The file isn't ready yet",
-    "Yapay zeka sonuçları yalnızca AI Sonuçlarım klasörlerine taşınabilir":
-        "AI results can only be moved to My AI Results folders",
-    "Dosya bu klasöre taşınamaz (AI sonuçları klasörlerine dosya konulamaz)":
-        "The file can't be moved to this folder (files can't be placed in AI results folders)",
     # Klasörler
     "Klasör bulunamadı": "Folder not found",
     "Bu konumda aynı adlı bir klasör zaten var": "A folder with the same name already exists here",
     "Alt klasörün konumu üst klasörünün konumuyla aynı olmalı":
         "A subfolder must be in the same location as its parent folder",
-    "Yapay zekâ sonuçları klasörleri taşınamaz": "AI results folders can't be moved",
-    "Klasör bu klasöre taşınamaz (AI sonuçları klasörlerine klasör konulamaz)":
-        "The folder can't be moved to this folder (folders can't be placed in AI results folders)",
     "Klasör kendi içine taşınamaz": "A folder can't be moved into itself",
     "Klasör çöp kutusunda bulunamadı": "Folder not found in the trash",
     # Plan
@@ -118,10 +109,8 @@ _EN: dict[str, str] = {
     "Bulutta yapay zeka özeti Plus planına özeldir. Ücretsiz planda dosyalar yalnızca telefonda özetlenir.":
         "AI summaries in the cloud are exclusive to the Plus plan. On the free plan, files are summarized only on the phone.",
     # Özet
-    "Yapay zeka sonuçları yeniden özetlenemez.": "AI results can't be summarized again.",
     "Dosya özetlenemeyecek kadar büyük.": "The file is too large to summarize.",
     "Bulut yapay zeka yapılandırılmamış.": "Cloud AI isn't configured.",
-    "Özet kaydedilemedi (depolama hatası). Tekrar deneyin.": "The summary couldn't be saved (storage error). Try again.",
     "Bu dosyanın özeti yok": "This file has no summary",
     "İstemci ayrıldı; özetleme sunucuda sürüyor.": "The client left; summarizing continues on the server.",
     "Bu dosya için süren bir özetleme yok.": "There is no summary in progress for this file.",

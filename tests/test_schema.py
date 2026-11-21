@@ -174,27 +174,26 @@ def test_provider_payment_id_unique(db):
 # --- AI sonuçları ------------------------------------------------------------
 
 
-def test_ai_result_stores_the_model_and_survives_its_source_file(db):
+def test_ai_result_has_the_er_columns_and_content_hash():
+    columns = set(AIResult.__table__.columns.keys())
+    assert columns == {"id", "status", "result", "date", "file_id", "content_hash"}
+    assert "is_ai_result" not in File.__table__.columns
+
+
+def test_ai_result_stores_the_summary_text_and_is_deleted_with_its_file(db):
     f = make_file(db, make_user(db))
-    db.add(AIResult(file_id=f.id, status="done", content_hash="h1", model="gemma3-1b (telefonda)"))
+    db.add(AIResult(file_id=f.id, status="done", content_hash="h1", result="Bu belge bir rapordur."))
     db.commit()
-    assert db.query(AIResult).one().model == "gemma3-1b (telefonda)"
-    assert not hasattr(AIResult, "result")  # özetin metni sonuç dosyasındadır
+    assert db.query(AIResult).one().result == "Bu belge bir rapordur."
     db.delete(f)
     db.commit()
-    # Kaynak dosya silinince kayıt kalır, yalnızca file_id boşalır (aynı içerik yeniden yüklenince eşleşsin diye).
-    row = db.query(AIResult).one()
-    assert row.file_id is None and row.content_hash == "h1"
+    assert db.query(AIResult).count() == 0  # ON DELETE CASCADE (ER diyagramındaki gibi)
 
 
-def test_ai_result_is_deleted_with_its_result_file(db):
-    user = make_user(db)
-    source, result_file = make_file(db, user), make_file(db, user)
-    db.add(AIResult(file_id=source.id, result_file_id=result_file.id, status="done"))
-    db.commit()
-    db.delete(result_file)
-    db.commit()
-    assert db.query(AIResult).count() == 0
+def test_ai_result_needs_a_file(db):
+    db.add(AIResult(status="done", result="sahipsiz"))
+    with pytest.raises(IntegrityError):
+        db.commit()
 
 
 # --- Paylaşımlar -------------------------------------------------------------

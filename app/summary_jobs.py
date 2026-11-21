@@ -1,7 +1,7 @@
 """Bulut özetleme işleri: istemcinin bağlantısından bağımsız çalışır.
 
 Telefon özet isteğini gönderdikten sonra uygulama arka plana alınabilir ya da kapatılabilir; bağlantı kopar ama özetleme
-sunucuda sürer ve sonuç kaydedilir (AI Sonuçlarım'a PDF olarak düşer). İş yalnızca kullanıcı açıkça iptal edince
+sunucuda sürer ve özet kaydedilir (AI Sonuçlarım'da görünür). İş yalnızca kullanıcı açıkça iptal edince
 ("Durdur", `POST /files/{id}/summary/cancel`) durur.
 
 İşler bu süreçte (bellekte) tutulur: aynı içerik için ikinci bir istek yeni iş başlatmaz, süren işe katılır ve onun

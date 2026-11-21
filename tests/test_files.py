@@ -115,9 +115,7 @@ def test_expired_pending_uploads_do_not_count(client, storage, login_as, session
 def test_init_into_folder_rules(client, storage, login_as):
     login_as(uid="u1")
     home = client.post("/folders", json={"name": "Belgeler"}).json()
-    ai = client.post("/folders", json={"name": "Özetler", "location": "ai_results"}).json()
     assert _init(client, folder_id=home["id"]).status_code == 201
-    assert _init(client, folder_id=ai["id"]).status_code == 400
     assert _init(client, folder_id=str(uuid.uuid4())).status_code == 404
 
     login_as(uid="u2")
@@ -402,10 +400,8 @@ def test_patch_without_folder_id_keeps_folder(client, storage, login_as):
 def test_move_rules(client, storage, login_as):
     login_as(uid="u1")
     mine = client.post("/folders", json={"name": "Benim"}).json()
-    ai = client.post("/folders", json={"name": "Özetler", "location": "ai_results"}).json()
     f = _upload_and_complete(client, storage, "a.pdf", 10)
     url = f"/files/{f['id']}"
-    assert client.patch(url, json={"folder_id": ai["id"]}).status_code == 400
     assert client.patch(url, json={"folder_id": str(uuid.uuid4())}).status_code == 404
 
     login_as(uid="u2")
