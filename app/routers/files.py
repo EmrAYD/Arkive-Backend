@@ -6,7 +6,7 @@ import time
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response, status
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
@@ -24,7 +24,7 @@ from app.plans import (
     summary_limit,
     summary_limit_message,
 )
-from app import ai_results, i18n, summarize, summary_jobs
+from app import ai_results, i18n, summarize, summary_jobs, text_index
 from app import trash as trash_logic
 from app.routers.folders import get_owned_folder
 from app.schemas import (
@@ -118,6 +118,7 @@ def init_upload(
 @router.post("/{file_id}/complete", response_model=FileOut)
 def complete_upload(
     file_id: uuid.UUID,
+    background: BackgroundTasks,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
     storage: Storage = Depends(get_storage),
@@ -150,6 +151,7 @@ def complete_upload(
         )
     db.commit()
     _hash_if_summarizable(db, file, storage)
+    background.add_task(text_index.index_in_background, db.get_bind(), file.id, storage)
     db.refresh(file)
     return file
 

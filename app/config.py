@@ -10,6 +10,7 @@ class Settings(BaseSettings):
     llm_concurrency: aynı anda gönderilen parça sayısı; llama-server'ın -np değeriyle aynı olmalı.
     llm_vision: model görsel okuyamıyorsa false yapın; yazısız PDF'ler o zaman 422 döner.
     plan_switch_enabled: deneme için ödemesiz plan değiştirme; gerçek ödeme gelince false yapın.
+    search_max_file_bytes / search_max_chars: içerik aramasına alınan en büyük dosya ve en çok metin.
     """
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
@@ -39,6 +40,11 @@ class Settings(BaseSettings):
     vision_render_scale: float = 1.4
     summary_max_file_bytes: int = 25 * 1024 * 1024
     summary_max_chars: int = 200_000
+
+    search_max_file_bytes: int = 50 * 1024 * 1024
+    search_max_chars: int = 1_000_000
+    search_index_batch: int = 20
+    search_index_interval_seconds: int = 300
 
     plan_switch_enabled: bool = True
 

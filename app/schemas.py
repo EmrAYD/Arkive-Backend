@@ -318,3 +318,19 @@ class TrashIds(BaseModel):
 
 class TrashCount(BaseModel):
     count: int
+
+
+class SearchHitOut(BaseModel):
+    """Arama sonucu: bir dosya ya da klasör.
+
+    [path] bulunduğu klasörün yolu (kökten). [name_ranges] adda, [snippet_ranges] metin parçasında aranan
+    kelimelerin geçtiği yerlerdir: [başlangıç, bitiş) çiftleri.
+    """
+
+    type: Literal["file", "folder"]
+    file: FileOut | None = None
+    folder: FolderOut | None = None
+    path: list[str] = []
+    name_ranges: list[list[int]] = []
+    snippet: str | None = None
+    snippet_ranges: list[list[int]] = []

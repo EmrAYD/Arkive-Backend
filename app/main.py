@@ -7,10 +7,10 @@ from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app import ai_results, i18n
+from app import ai_results, i18n, text_index
 from app.config import settings
 from app.db import SessionLocal
-from app.routers import files, folders, me, summaries, trash
+from app.routers import files, folders, me, search, summaries, trash
 from app.storage import StorageError, get_optional_storage
 from app.trash import purge_expired
 
@@ -34,6 +34,26 @@ async def _purge_loop() -> None:
         await asyncio.sleep(settings.trash_purge_interval_seconds)
 
 
+def run_index_backfill() -> int:
+    """Aramaya henüz eklenmemiş dosyalardan bir grubu dizinler."""
+    with SessionLocal() as db:
+        return text_index.backfill(db, get_optional_storage(), settings.search_index_batch)
+
+
+async def _index_loop() -> None:
+    while True:
+        try:
+            done = await asyncio.to_thread(run_index_backfill)
+            if done:
+                log.info("%d dosya aramaya eklendi", done)
+                if done >= settings.search_index_batch:
+                    await asyncio.sleep(1)
+                    continue
+        except Exception:
+            log.exception("Dosyalar aramaya eklenemedi")
+        await asyncio.sleep(settings.search_index_interval_seconds)
+
+
 def fail_unfinished_summaries() -> int:
     """Önceki süreçte yarım kalan bulut özetlerini "başarısız" yapar."""
     with SessionLocal() as db:
@@ -48,11 +68,12 @@ async def lifespan(_app: FastAPI):
             log.info("Yarım kalan %d özet başarısız sayıldı (sunucu yeniden başladı)", unfinished)
     except Exception:
         log.exception("Yarım kalan özetler işaretlenemedi")
-    task = asyncio.create_task(_purge_loop())
+    tasks = [asyncio.create_task(_purge_loop()), asyncio.create_task(_index_loop())]
     try:
         yield
     finally:
-        task.cancel()
+        for task in tasks:
+            task.cancel()
 
 
 app = FastAPI(title="Arkive API", version="0.1.0", lifespan=lifespan)
@@ -61,6 +82,7 @@ app.include_router(me.router)
 app.include_router(folders.router)
 app.include_router(files.router)
 app.include_router(summaries.router)
+app.include_router(search.router)
 app.include_router(trash.router)
 
 

@@ -235,6 +235,30 @@ class AIResult(Base):
     )
 
 
+class FileText(Base):
+    """Arama için dosyadan çıkarılan metin. [folded] aramaya uygun hali; [content] ile harf harf aynı uzunluktadır."""
+
+    __tablename__ = "file_texts"
+
+    file_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("files.id", ondelete="CASCADE"), primary_key=True
+    )
+    status: Mapped[str] = mapped_column(String(16))
+    content: Mapped[str] = mapped_column(Text, default="", server_default="")
+    folded: Mapped[str] = mapped_column(Text, default="", server_default="")
+    truncated: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    indexed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('indexed', 'empty', 'encrypted', 'unsupported', 'too_large', 'failed')",
+            name="ck_file_texts_status",
+        ),
+    )
+
+
 _result_owner = aliased(File)
 File.has_summary = column_property(
     exists()
