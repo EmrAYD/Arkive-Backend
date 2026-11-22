@@ -28,11 +28,7 @@ from app.db import Base
 
 
 class User(Base):
-    """ER diyagramındaki Users tablosu.
-
-    Diyagramdaki alanlara ek olarak firebase_uid tutulur: Firebase'deki kullanıcı ile
-    bizim kaydımızı bağlayan anahtar budur.
-    """
+    """Kullanıcılar. firebase_uid, Firebase kullanıcısıyla bağlantıyı kurar."""
 
     __tablename__ = "users"
 
@@ -42,11 +38,9 @@ class User(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
-    # Bayt cinsinden. Dosya yükleme tamamlandıkça güncellenecek.
     used_storage: Mapped[int] = mapped_column(
         BigInteger, default=0, server_default="0"
     )
-    # Silinen öğelerin çöp kutusunda kaç gün bekleyip kalıcı silineceği (ayarlardan değiştirilebilir).
     trash_retention_days: Mapped[int] = mapped_column(
         Integer, default=30, server_default="30"
     )
@@ -59,64 +53,43 @@ class User(Base):
 
 
 class FolderLocation(str, enum.Enum):
-    """Klasörün uygulamanın hangi sayfasında görüneceği (ER diyagramındaki Folders.Location).
+    """Klasörün görüneceği sayfa."""
 
-    Klasörler yalnızca ana sayfadadır. "AI Sonuçlarım" sayfası artık dosya ya da klasör değil, özetlerin listesidir
-    (ai_results tablosu); veritabanındaki CHECK kuralı ER'deki 'ai_results' değerini yine de kabul eder.
-    """
-
-    home = "home"  # ana sayfa
+    home = "home"
 
 
 class Folder(Base):
-    """ER diyagramındaki Folders tablosu.
-
-    İç içe klasörler "kendine referans" ile kurulur: parent_id, başka bir klasörün
-    id'sini gösterir. parent_id boşsa (NULL) klasör "kök"tür, yani sayfanın en üst
-    seviyesindedir. Alt klasör, konumunu (location) üst klasöründen devralır.
-    """
+    """Klasörler. parent_id boşsa klasör sayfanın en üstündedir."""
 
     __tablename__ = "folders"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
 
-    # Klasörün sahibi. Kullanıcı silinirse klasörleri de silinir (ON DELETE CASCADE).
     user_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"), index=True
     )
 
-    # Üst klasör. Üst klasör silinirse alt klasörler de veritabanı tarafından silinir.
     parent_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("folders.id", ondelete="CASCADE"), index=True
     )
 
     name: Mapped[str] = mapped_column(String(255))
 
-    # FolderLocation değerlerinden biri. Veritabanında düz metin olarak saklanır;
-    # PostgreSQL'in "enum" türü yerine CHECK kuralı kullanılır, çünkü yeni bir değer
-    # eklemek gerektiğinde bu yöntemde migration çok daha basit kalır.
     location: Mapped[str] = mapped_column(String(16))
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
 
-    # ER diyagramındaki Folders.Color ve Folders.Favorite
     color: Mapped[str | None] = mapped_column(String(20))
-    # Klasör simgesinin ortasında gösterilen emoji (tek bir emoji; birleşik emojiler birkaç karakterden oluşur).
     emoji: Mapped[str | None] = mapped_column(String(64))
     favorite: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default=false()
     )
-    # Çöp kutusuna atıldığı an; NULL ise klasör normal listelerde görünür. Bir klasör çöpe atılınca içindeki
-    # her şey (alt klasörler ve dosyalar) aynı zaman damgasıyla işaretlenir, geri yüklerken bu damga eşleşir.
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
 
     __table_args__ = (
         CheckConstraint("location IN ('home', 'ai_results')", name="ck_folders_location"),
-        # Aynı yerde aynı adlı iki klasör olamaz. Kök klasörler ve alt klasörler için
-        # ayrı iki "kısmi benzersiz indeks" gerekir: SQL'de NULL değerler birbirinden
-        # farklı sayıldığı için parent_id boşken tek bir indeks çift kaydı engelleyemez.
         Index(
             "uq_folders_root_name",
             "user_id",
@@ -138,12 +111,7 @@ class Folder(Base):
 
 
 class File(Base):
-    """ER diyagramındaki Files tablosu. Dosyanın kendisi RustFS'te, bilgileri burada tutulur.
-
-    storage_key, dosyanın RustFS (S3) içindeki nesne adıdır. folder_id boşsa (NULL) dosya
-    klasörsüz, yani en üst seviyededir. Klasör silinirse içindeki dosya kayıtları da silinir;
-    RustFS'teki nesnelerin silinmesi ise yükleme/silme kodunda ayrıca yapılmalıdır.
-    """
+    """Dosyalar. İçerik depolamada, bilgiler burada tutulur; folder_id boşsa dosya en üsttedir."""
 
     __tablename__ = "files"
 
@@ -158,20 +126,14 @@ class File(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
-    # Bayt cinsinden.
     size: Mapped[int] = mapped_column(BigInteger)
-    # uploading: yükleniyor | ready: kullanıma hazır | failed: yükleme başarısız | deleted: silindi
     status: Mapped[str] = mapped_column(String(16), default="uploading", server_default="uploading")
     storage_key: Mapped[str] = mapped_column(String(512), unique=True)
     mime_type: Mapped[str | None] = mapped_column(String(255))
     favorite: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default=false()
     )
-    # Çöp kutusuna atıldığı an; NULL ise dosya normal listelerde görünür. Çöpteki dosya kotadan yer
-    # tutmaya devam eder; kalıcı silinince (elle ya da süre dolunca) kullanım düşer.
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
-    # İçeriğin SHA-256 özeti (hex). Yalnızca özetlenebilir türlerde, yükleme tamamlanınca ya da ilk özetlemede hesaplanır.
-    # Aynı içerikle yeniden yüklenen dosya aynı özeti paylaşır: özet dosyaya değil (kullanıcı, içerik) çiftine bağlıdır.
     content_hash: Mapped[str | None] = mapped_column(String(64), index=True)
 
     __table_args__ = (
@@ -183,11 +145,7 @@ class File(Base):
 
 
 class SubscriptionPlan(Base):
-    """ER diyagramındaki Subscription-Plans tablosu (Free, Plus).
-
-    storage_limit toplam depolama sınırıdır (bayt). Dosya başına sınır veritabanında değil,
-    yükleme kodunda kontrol edilir.
-    """
+    """Abonelik planları. storage_limit toplam depolama sınırıdır (bayt)."""
 
     __tablename__ = "subscription_plans"
 
@@ -203,7 +161,7 @@ class SubscriptionPlan(Base):
 
 
 class UserSubscription(Base):
-    """ER diyagramındaki User-Subscriptions tablosu: hangi kullanıcı hangi plana abone."""
+    """Hangi kullanıcının hangi plana abone olduğu."""
 
     __tablename__ = "user_subscriptions"
 
@@ -211,14 +169,12 @@ class UserSubscription(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"), index=True
     )
-    # Plan silinemez, abonesi varken silmeye çalışmak hata verir (ON DELETE RESTRICT).
     plan_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("subscription_plans.id", ondelete="RESTRICT"), index=True
     )
     start_date: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
-    # Boşsa (NULL) abonelik süresizdir (ör. Free plan).
     end_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     status: Mapped[str] = mapped_column(String(16), default="active", server_default="active")
 
@@ -233,11 +189,7 @@ class UserSubscription(Base):
 
 
 class Payment(Base):
-    """ER diyagramındaki Payments tablosu.
-
-    Ödeme kayıtları mali kayıt olduğu için abonelik silinse bile korunur: abonelik, ödemesi
-    varken silinemez (ON DELETE RESTRICT).
-    """
+    """Ödemeler. Ödemesi olan abonelik silinemez."""
 
     __tablename__ = "payments"
 
@@ -245,7 +197,6 @@ class Payment(Base):
     user_subscription_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("user_subscriptions.id", ondelete="RESTRICT"), index=True
     )
-    # Ödeme sağlayıcısındaki işlem numarası. Aynı ödeme iki kez kaydedilemesin diye benzersiz.
     provider_payment_id: Mapped[str] = mapped_column(String(255), unique=True)
     price: Mapped[Decimal] = mapped_column(Numeric(10, 2))
     date: Mapped[datetime] = mapped_column(
@@ -262,13 +213,7 @@ class Payment(Base):
 
 
 class AIResult(Base):
-    """ER diyagramındaki AI-Results tablosu: bir dosyanın yapay zekâ özeti.
-
-    [result], belgenin ne olduğunu ve neleri içerdiğini anlatan tek paragraflık özettir. Özet dosyaya değil içeriğe
-    bağlıdır: aynı kullanıcının aynı içerikli (content_hash) dosyaları tek özeti paylaşır, aynı dosya yeniden yüklenince
-    özet hazır gelir. Kaynak dosya (file_id) kalıcı silinirken aynı içerikli başka bir dosya varsa kayıt ona devredilir
-    (app.trash); yoksa özet de silinir (ON DELETE CASCADE).
-    """
+    """Dosya özetleri. Özet içeriğe bağlıdır; aynı içerikli dosyalar tek özeti paylaşır."""
 
     __tablename__ = "ai_results"
 
@@ -276,14 +221,11 @@ class AIResult(Base):
     file_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("files.id", ondelete="CASCADE"), index=True
     )
-    # pending: sırada | processing: özetleniyor | done: tamamlandı | failed: başarısız
     status: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending")
-    # Özetin metni (tek paragraf). Tamamlanmamış kayıtlarda boştur.
     result: Mapped[str | None] = mapped_column(Text)
     date: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
-    # Kaynak dosyanın içerik özeti (files.content_hash kopyası): aynı içerikli dosyalar bu kaydı paylaşır.
     content_hash: Mapped[str | None] = mapped_column(String(64), index=True)
 
     __table_args__ = (
@@ -293,9 +235,6 @@ class AIResult(Base):
     )
 
 
-# Dosyanın özeti var mı: aynı kullanıcının, aynı içerikli (content_hash) bir dosyası için tamamlanmış (done) bir yapay zeka
-# özeti var mı. Dosya her listelendiğinde bu bilgi sorguyla birlikte gelir (FileOut.has_summary); içerik özeti henüz
-# hesaplanmamış (content_hash boş) dosyalarda false'tur.
 _result_owner = aliased(File)
 File.has_summary = column_property(
     exists()
@@ -310,7 +249,7 @@ File.has_summary = column_property(
 
 
 class Share(Base):
-    """ER diyagramındaki Shares tablosu: shared_by, dosyayı shared_with kullanıcısıyla paylaşır."""
+    """Dosya paylaşımları."""
 
     __tablename__ = "shares"
 
@@ -324,12 +263,10 @@ class Share(Base):
     shared_with: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"), index=True
     )
-    # view: yalnızca görüntüleme | edit: düzenleme
     permission: Mapped[str] = mapped_column(String(8), default="view", server_default="view")
 
     __table_args__ = (
         CheckConstraint("permission IN ('view', 'edit')", name="ck_shares_permission"),
         CheckConstraint("shared_by <> shared_with", name="ck_shares_not_self"),
-        # Aynı dosya aynı kişiyle iki kez paylaşılamaz.
         UniqueConstraint("file_id", "shared_with", name="uq_shares_file_shared_with"),
     )

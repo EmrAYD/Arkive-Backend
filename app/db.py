@@ -7,14 +7,8 @@ from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 from app.config import settings
 
 
-
 def enable_sqlite_foreign_keys(engine: Engine) -> None:
-    """SQLite, yabancı anahtar kurallarını (ör. ON DELETE CASCADE) varsayılan olarak UYGULAMAZ.
-
-    PostgreSQL'de bu kurallar her zaman açıktır. Geliştirmede SQLite kullanılırsa
-    "klasör silinince alt klasörleri de silinsin" gibi kuralların aynı çalışması için
-    her yeni bağlantıda bu ayar açılır.
-    """
+    """SQLite'ta yabancı anahtar kurallarını açar; PostgreSQL'de zaten açıktır."""
     if engine.dialect.name != "sqlite":
         return
 
@@ -25,7 +19,6 @@ def enable_sqlite_foreign_keys(engine: Engine) -> None:
         cursor.close()
 
 
-# create_engine tembeldir: bağlantı ilk sorguda açılır.
 engine = create_engine(settings.database_url, pool_pre_ping=True)
 enable_sqlite_foreign_keys(engine)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)

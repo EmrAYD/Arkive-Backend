@@ -20,8 +20,6 @@ def upgrade() -> None:
     op.add_column("folders", sa.Column("deleted_at", sa.DateTime(timezone=True), nullable=True))
     op.create_index("ix_folders_deleted_at", "folders", ["deleted_at"])
 
-    # Aynı ad benzersizliği yalnızca çöpte OLMAYAN klasörler için geçerli: çöpteki "Belgeler" klasörü
-    # yeni bir "Belgeler" oluşturmayı engellememeli.
     op.drop_index("uq_folders_child_name", table_name="folders")
     op.drop_index("uq_folders_root_name", table_name="folders")
     op.create_index(

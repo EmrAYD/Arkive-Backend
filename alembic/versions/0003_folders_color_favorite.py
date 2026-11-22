@@ -1,7 +1,5 @@
 """folders: color ve favorite alanları
 
-ER diyagramındaki Folders.Color ve Folders.Favorite alanları.
-
 Revision ID: 0003
 Revises: 0002
 Create Date: 2026-10-11

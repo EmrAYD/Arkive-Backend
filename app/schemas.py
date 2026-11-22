@@ -10,9 +10,7 @@ from app.models import FolderLocation
 
 
 def _require_sent(model: BaseModel, **not_null: str) -> None:
-    """Güncelleme gövdelerinin ortak kuralı: en az bir alan gönderilmeli; [not_null] alanlar gönderildiyse null olamaz
-    (alan adı -> hata mesajı). Gönderilen alanları `model_fields_set` verir; böylece "hiç gönderilmedi" ile "null
-    gönderildi" ayrılır."""
+    """Güncellemelerde en az bir alan gönderilmeli; [not_null] alanlar null olamaz."""
     sent = model.model_fields_set
     if not sent:
         raise ValueError("Güncellenecek en az bir alan gönderilmeli")
@@ -31,25 +29,25 @@ class UserOut(BaseModel):
 
 
 class MeOut(UserOut):
-    """/me yanıtı: profil + geçerli plan ve depolama sınırı (kalan kullanım = storage_limit - used_storage)."""
+    """/me yanıtı."""
 
     plan_name: str
     storage_limit: int
-    max_file_size: int  # tek bir dosyanın en büyük boyutu (bayt)
-    trash_retention_days: int  # çöpteki öğelerin kalıcı silinmeden önce kaç gün bekleyeceği
-    summary_count: int = 0  # kullanıcının tamamlanmış yapay zeka özeti sayısı
-    summary_limit: int | None = None  # plana göre en çok kaç dosya özetlenebilir; None: sınırsız (Plus)
-    cloud_summary: bool = False  # bulutta (sunucudaki yapay zekayla) özetleyebilir mi (Plus)
+    max_file_size: int
+    trash_retention_days: int
+    summary_count: int = 0
+    summary_limit: int | None = None
+    cloud_summary: bool = False
 
 
 class PlanChange(BaseModel):
-    """POST /me/plan gövdesi (deneme için plan değiştirme)."""
+    """Deneme için plan değiştirme isteği."""
 
     plan: Literal["Free", "Plus"]
 
 
 class MeUpdate(BaseModel):
-    """Kullanıcı ayarları (şimdilik yalnızca çöp kutusu bekleme süresi). Gönderilmeyen alan değişmez."""
+    """Kullanıcı ayarları."""
 
     trash_retention_days: int | None = Field(default=None, ge=1, le=365)
 
@@ -59,19 +57,14 @@ class MeUpdate(BaseModel):
         return self
 
 
-# ---------------------------------------------------------------------------
-# Klasörler
-# ---------------------------------------------------------------------------
-
 _COLOR_RE = re.compile(r"#[0-9A-Fa-f]{6}")
 
 
 def _clean_name(value: str, label: str) -> str:
-    """Klasör/dosya adını doğrular. Hata durumunda FastAPI otomatik 422 döner."""
+    """Adı doğrular."""
     name = value.strip()
     if not 1 <= len(name) <= 255:
         raise ValueError(f"{label} 1-255 karakter olmalı")
-    # "/" ve "\" yol ayırıcılarıdır; ad içinde olursa ileride dosya yolu oluştururken karışıklık çıkar.
     if "/" in name or "\\" in name:
         raise ValueError(f"{label} '/' veya '\\' içeremez")
     return name
@@ -82,7 +75,7 @@ def _clean_folder_name(value: str | None) -> str | None:
 
 
 def _clean_color(value: str | None) -> str | None:
-    """Rengi "#RRGGBB" biçiminde (büyük harfle) saklar. Boşsa renk yok demektir."""
+    """Rengi "#RRGGBB" biçiminde saklar; boşsa renk yok."""
     if value is None:
         return None
     color = value.strip()
@@ -91,15 +84,11 @@ def _clean_color(value: str | None) -> str | None:
     return color.upper()
 
 
-_EMOJI_MAX_CHARS = 16  # birleşik emojiler (aile, bayrak, ten rengi…) birkaç karakterden oluşur
+_EMOJI_MAX_CHARS = 16
 
 
 def _clean_emoji(value: str | None) -> str | None:
-    """Klasör emojisini doğrular. Boş metin ya da null "emoji yok" demektir.
-
-    Emoji listesini sunucu tutmaz (yeni emojiler çıkar); yalnızca makul bir emoji gibi görünmesini şart koşar:
-    en çok 16 karakter, boşluk/denetim karakteri yok, yalnızca ASCII değil (düz harf/rakam emoji sayılmaz).
-    """
+    """Klasör emojisini doğrular; boş ya da null emoji yok demektir."""
     if value is None:
         return None
     emoji = value.strip()
@@ -115,12 +104,10 @@ def _clean_emoji(value: str | None) -> str | None:
 
 
 class FolderCreate(BaseModel):
-    """İstemcinin klasör oluştururken gönderdiği JSON."""
+    """Klasör oluşturma isteği."""
 
     name: str
-    # Boşsa klasör kök seviyede oluşturulur.
     parent_id: uuid.UUID | None = None
-    # Yalnızca kök klasörler için anlamlı. Alt klasör konumunu üst klasöründen devralır.
     location: FolderLocation | None = None
     color: str | None = None
     emoji: str | None = None
@@ -132,14 +119,7 @@ class FolderCreate(BaseModel):
 
 
 class FolderUpdate(BaseModel):
-    """Klasörü güncellemek için (ad, renk, favori, üst klasör). Gönderilmeyen alan değişmez.
-
-    `color: null` göndermek rengi siler; `color` hiç gönderilmezse renk olduğu gibi kalır. `emoji` de aynı
-    şekilde çalışır (`emoji: null` ya da boş metin emojiyi siler).
-    Aynı şekilde `parent_id: null` klasörü ana sayfanın en üstüne taşır, `parent_id` hiç
-    gönderilmezse klasör olduğu yerde kalır. Bu ayrımı model_fields_set (istemcinin gerçekten
-    gönderdiği alanlar) sağlar.
-    """
+    """Klasör güncelleme. Gönderilmeyen alan değişmez; color ya da emoji için null göndermek onu siler."""
 
     name: str | None = None
     color: str | None = None
@@ -158,7 +138,7 @@ class FolderUpdate(BaseModel):
 
 
 class FolderOut(BaseModel):
-    """Sunucunun istemciye döndürdüğü klasör bilgisi."""
+    """Klasör bilgisi."""
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -172,10 +152,6 @@ class FolderOut(BaseModel):
     created_at: datetime
 
 
-# ---------------------------------------------------------------------------
-# Dosyalar
-# ---------------------------------------------------------------------------
-
 _MIME_RE = re.compile(r"[A-Za-z0-9!#$&^_.+-]{1,127}/[A-Za-z0-9!#$&^_.+-]{1,127}")
 
 
@@ -184,20 +160,19 @@ def _clean_file_name(value: str) -> str:
 
 
 class FileInitRequest(BaseModel):
-    """Yüklemeyi başlatmak için istemcinin gönderdiği bilgi (dosyanın kendisi değil)."""
+    """Yükleme başlatma isteği."""
 
     name: str
     size: int = Field(gt=0, description="Bayt cinsinden gerçek dosya boyutu")
-    # Tür bilinmiyorsa (ya da gönderilmediyse) genel ikili dosya türü kullanılır.
     mime_type: str = "application/octet-stream"
-    folder_id: uuid.UUID | None = None  # boşsa klasörsüz (en üst seviye)
+    folder_id: uuid.UUID | None = None
 
     _check_name = field_validator("name")(_clean_file_name)
 
     @field_validator("mime_type", mode="before")
     @classmethod
     def _check_mime(cls, value):
-        """İmza bu türe göre atıldığı için küçük harfe çevrilip biçimi denetlenir. null/boş = bilinmiyor."""
+        """Türü küçük harfe çevirip denetler; boşsa bilinmiyor demektir."""
         if value is None or (isinstance(value, str) and not value.strip()):
             return "application/octet-stream"
         if not isinstance(value, str):
@@ -209,11 +184,7 @@ class FileInitRequest(BaseModel):
 
 
 class FileUpdate(BaseModel):
-    """Dosyanın adını, favori durumunu ve/veya klasörünü günceller. Gönderilmeyen alan değişmez.
-
-    `folder_id: null` dosyayı en üst seviyeye (klasörsüz) taşır; `folder_id` hiç gönderilmezse dosya olduğu
-    yerde kalır. Bu ayrımı model_fields_set (istemcinin gerçekten gönderdiği alanlar) sağlar.
-    """
+    """Dosya güncelleme. Gönderilmeyen alan değişmez; folder_id null ise dosya en üste taşınır."""
 
     name: str | None = None
     favorite: bool | None = None
@@ -241,13 +212,11 @@ class FileOut(BaseModel):
     favorite: bool
     status: str
     created_at: datetime
-    # Dosyanın (ya da aynı içerikli bir kopyasının) yapay zeka özeti var mı. Uygulamada AI düğmesi buna göre dolu görünür.
     has_summary: bool = False
 
 
 class SummaryOut(BaseModel):
-    """Dosyanın yapay zeka özeti: belgenin ne olduğunu ve neleri içerdiğini anlatan tek paragraf.
-    [truncated]: dosya çok uzun olduğu için yalnızca ilk bölümü özetlendi (özetin sonunda bunu söyleyen bir not da var)."""
+    """Dosyanın özeti. [truncated] yalnızca ilk bölümün özetlendiğini söyler."""
 
     summary: str
     truncated: bool = False
@@ -255,27 +224,22 @@ class SummaryOut(BaseModel):
 
 
 class SummaryItemOut(SummaryOut):
-    """AI Sonuçlarım sayfasındaki bir özet (GET /summaries). [file]: özetin kaynak dosyası; uygulama öğeyi bu dosyanın
-    adıyla ("<ad> özeti") gösterir."""
+    """AI Sonuçlarım'daki bir özet."""
 
     id: uuid.UUID
     file: FileOut
 
 
 class SummarizeIn(BaseModel):
-    """Bulutta özetleme isteği (POST /files/{id}/summary). Gövde isteğe bağlıdır; parola yalnızca parolalı PDF/Word
-    (DOCX, DOC) içindir, bu istek süresince bellekte kalır, kaydedilmez ve günlüğe yazılmaz."""
+    """Bulut özeti isteği. Parola yalnızca bu istek süresince bellekte kalır."""
 
     password: str | None = Field(default=None, max_length=256, repr=False)
-    # Yalnızca süren işe katıl (uygulama yeniden açılınca): kayıtlı özet ya da süren iş yoksa yeni özetleme başlatılmaz,
-    # 404 döner (`detail.code`: no_running_summary).
     join_only: bool = False
-    # Özetin yazılacağı dil ("tr" / "en"). Verilmezse isteğin dili (Accept-Language), o da yoksa Türkçe.
     language: str | None = Field(default=None, max_length=8)
 
 
 class SummaryIn(BaseModel):
-    """Telefonda üretilen özetin sunucuya kaydı (PUT /files/{id}/summary): tek paragraflık özet metni."""
+    """Telefonda çıkan özetin kaydı."""
 
     summary: str
 
@@ -293,7 +257,6 @@ class SummaryIn(BaseModel):
 class FileInitResponse(BaseModel):
     file: FileOut
     upload_url: str
-    # Yükleme isteğine AYNEN eklenmesi gereken başlıklar (imza bunlara göre atıldı).
     upload_headers: dict[str, str]
     expires_in: int
 
@@ -303,19 +266,14 @@ class DownloadUrlResponse(BaseModel):
     expires_in: int
 
 
-# ---------------------------------------------------------------------------
-# Çöp kutusu
-# ---------------------------------------------------------------------------
-
-
 class TrashFileOut(BaseModel):
     id: uuid.UUID
     name: str
     size: int
     mime_type: str | None
     deleted_at: datetime
-    purge_at: datetime  # bu andan sonra kalıcı silinir
-    days_left: int  # kalıcı silinmeye kalan gün (yukarı yuvarlanır)
+    purge_at: datetime
+    days_left: int
 
 
 class TrashFolderOut(BaseModel):
@@ -323,15 +281,15 @@ class TrashFolderOut(BaseModel):
     name: str
     color: str | None
     emoji: str | None
-    file_count: int  # klasörle birlikte çöpe atılan dosya sayısı
-    size: int  # bunların toplam boyutu (bayt)
+    file_count: int
+    size: int
     deleted_at: datetime
     purge_at: datetime
     days_left: int
 
 
 class TrashFolderContents(BaseModel):
-    """Çöpteki bir klasörün içi (salt okunur): klasörün kendisi, alt klasörleri ve dosyaları."""
+    """Çöpteki bir klasörün içi."""
 
     retention_days: int
     folder: TrashFolderOut

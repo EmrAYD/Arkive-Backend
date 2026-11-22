@@ -1,11 +1,5 @@
-"""Sunucu mesajlarının dili (Türkçe / İngilizce).
-
-Uygulama her istekte seçili dilini `Accept-Language` başlığıyla bildirir (`tr` ya da `en`). [LanguageMiddleware] bunu
-isteğin bağlamına yazar; hata yanıtları ([translate_http_exception]) bu dilde döner. Mesajlar kodda Türkçe yazılır
-(asıl metin); İngilizceleri bu dosyadaki tablodadır. Tabloda olmayan bir mesaj Türkçe kalır; testler
-(tests/test_i18n.py) koddaki her hata mesajının burada karşılığı olduğunu denetler.
-
-Özetin kendi dili ayrıdır: istemci onu istekte (`language` alanı) gönderir; bkz. app.summarize.summary_language.
+"""Sunucu mesajlarının dili. Uygulama dilini Accept-Language ile bildirir; mesajlar kodda Türkçedir ve gerekince
+İngilizceye çevrilir.
 """
 from __future__ import annotations
 
@@ -20,12 +14,12 @@ _language: contextvars.ContextVar[str] = contextvars.ContextVar("request_languag
 
 
 def current() -> str:
-    """İsteğin dili ("tr" / "en")."""
+    """İsteğin dili."""
     return _language.get()
 
 
 def normalize(language: str | None) -> str | None:
-    """"en-US", "EN" gibi değerleri desteklenen bir dile çevirir; desteklenmiyorsa None."""
+    """"en-US" gibi değerleri desteklenen dile çevirir; desteklenmiyorsa None."""
     if not language:
         return None
     base = language.strip().split("-")[0].split("_")[0].lower()
@@ -33,7 +27,7 @@ def normalize(language: str | None) -> str | None:
 
 
 def parse_accept_language(header: str | None) -> str:
-    """`Accept-Language` başlığından desteklenen ilk dili seçer (ağırlıklara göre). Yoksa Türkçe."""
+    """Accept-Language başlığından desteklenen ilk dili seçer; yoksa Türkçe."""
     if not header:
         return DEFAULT_LANGUAGE
     choices: list[tuple[float, int, str]] = []
@@ -56,8 +50,7 @@ def parse_accept_language(header: str | None) -> str:
 
 
 class LanguageMiddleware:
-    """İsteğin dilini (`Accept-Language`) bağlama yazar. Saf ASGI ara katmanı: bağlam değişkeni uç noktalara,
-    iş parçacığı havuzunda çalışan eş zamanlı uçlara ve hata işleyicilerine de geçer."""
+    """İsteğin dilini bağlama yazan ASGI ara katmanı."""
 
     def __init__(self, app):
         self.app = app
@@ -78,37 +71,28 @@ class LanguageMiddleware:
             _language.reset(token)
 
 
-# ---- İngilizce karşılıklar -------------------------------------------------------------------------------------------
-
-# Sabit mesajlar: Türkçe metin -> İngilizce metin.
 _EN: dict[str, str] = {
-    # Kimlik doğrulama
     "Kimlik doğrulama gerekli": "Authentication required",
     "Kimlik doğrulama servisine şu anda ulaşılamıyor": "The authentication service can't be reached right now",
     "Geçersiz veya süresi dolmuş token": "Invalid or expired token",
-    # Depolama
     "Dosya depolama şu anda kullanılamıyor": "File storage is unavailable right now",
     "Dosya depolama yapılandırılmamış (S3_ACCESS_KEY / S3_SECRET_KEY)": "File storage isn't configured (S3_ACCESS_KEY / S3_SECRET_KEY)",
     "Dosya depolama yapılandırılmamış": "File storage isn't configured",
     "Depolama alanınız yetersiz.": "You don't have enough storage.",
-    # Dosyalar
     "Dosya bulunamadı": "File not found",
     "Bu yükleme tamamlanamaz": "This upload can't be completed",
     "Dosya henüz depolamaya ulaşmamış": "The file hasn't reached storage yet",
     "Yüklenen dosyanın boyutu bildirilenle uyuşmuyor": "The uploaded file's size doesn't match the declared size",
     "Dosya henüz hazır değil": "The file isn't ready yet",
-    # Klasörler
     "Klasör bulunamadı": "Folder not found",
     "Bu konumda aynı adlı bir klasör zaten var": "A folder with the same name already exists here",
     "Alt klasörün konumu üst klasörünün konumuyla aynı olmalı":
         "A subfolder must be in the same location as its parent folder",
     "Klasör kendi içine taşınamaz": "A folder can't be moved into itself",
     "Klasör çöp kutusunda bulunamadı": "Folder not found in the trash",
-    # Plan
     "Plan değiştirme kapalı.": "Plan switching is turned off.",
     "Bulutta yapay zeka özeti Plus planına özeldir. Ücretsiz planda dosyalar yalnızca telefonda özetlenir.":
         "AI summaries in the cloud are exclusive to the Plus plan. On the free plan, files are summarized only on the phone.",
-    # Özet
     "Dosya özetlenemeyecek kadar büyük.": "The file is too large to summarize.",
     "Bulut yapay zeka yapılandırılmamış.": "Cloud AI isn't configured.",
     "Bu dosyanın özeti yok": "This file has no summary",
@@ -145,7 +129,6 @@ def _files(n: str) -> str:
     return "1 file" if n == "1" else f"{n} files"
 
 
-# Değişken içeren mesajlar: (Türkçe kalıp, İngilizce üretici).
 _EN_PATTERNS: list[tuple[re.Pattern[str], Callable[[re.Match[str]], str]]] = [
     (
         re.compile(r"Dosya çok büyük\. (.+) planında dosya başına en fazla (\d+) MB yüklenebilir\."),
@@ -160,7 +143,7 @@ _EN_PATTERNS: list[tuple[re.Pattern[str], Callable[[re.Match[str]], str]]] = [
 
 
 def translate(message: str, language: str | None = None) -> str:
-    """Türkçe mesajı [language] diline (verilmezse isteğin diline) çevirir. Karşılığı yoksa olduğu gibi döner."""
+    """Türkçe mesajı istenen dile çevirir; karşılığı yoksa olduğu gibi döner."""
     language = language or current()
     if language != "en" or not isinstance(message, str):
         return message
@@ -174,12 +157,12 @@ def translate(message: str, language: str | None = None) -> str:
 
 
 def has_translation(message: str) -> bool:
-    """Bu mesajın İngilizcesi var mı (testler için)."""
+    """Mesajın İngilizcesi var mı."""
     return translate(message, "en") != message
 
 
 def translate_detail(detail):
-    """HTTP hata gövdesindeki `detail`: düz metin ya da {"code", "message"} sözlüğü; ikisi de çevrilir."""
+    """Hata gövdesindeki detail'i çevirir."""
     if isinstance(detail, str):
         return translate(detail)
     if isinstance(detail, dict) and isinstance(detail.get("message"), str):
@@ -187,10 +170,8 @@ def translate_detail(detail):
     return detail
 
 
-# ---- Uygulamanın ürettiği dosya adları ---------------------------------------------------------------------------------
-
 def restored_suffix(n: int, language: str | None = None) -> str:
-    """Geri yüklenen öğe aynı adlı bir öğeyle çakışınca adına eklenen ek: " (geri yüklendi)", " (restored 2)"."""
+    """Geri yüklenen öğe aynı adlı bir öğeyle çakışınca adına eklenen ek."""
     if (language or current()) == "en":
         return " (restored)" if n == 1 else f" (restored {n})"
     return " (geri yüklendi)" if n == 1 else f" (geri yüklendi {n})"

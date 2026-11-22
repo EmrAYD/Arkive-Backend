@@ -1,7 +1,4 @@
-"""ai_results: kaynak dosya silinince kayıt kalsın (file_id boşalır) ve içerik özetiyle eşleşsin
-
-- ai_results.content_hash: kaynak dosyanın içerik özeti; aynı dosya yeniden yüklenince özet hazır gelir.
-- ai_results.file_id: boş olabilir, FK ON DELETE SET NULL (eskiden CASCADE ve zorunluydu).
+"""ai_results: kaynak dosya silinince kayıt kalır, içerik özetiyle eşleşir
 
 Revision ID: 0018
 Revises: 0017
@@ -39,7 +36,6 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    # Kaynağı olmayan kayıtlar eski şemaya sığmaz (file_id zorunluydu): silinir.
     op.execute("DELETE FROM ai_results WHERE file_id IS NULL")
     with op.batch_alter_table("ai_results") as batch:
         batch.drop_constraint("fk_ai_results_file", type_="foreignkey")

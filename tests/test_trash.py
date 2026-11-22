@@ -1,4 +1,4 @@
-"""Çöp kutusu: yumuşak silme, geri yükleme, kalıcı silme, otomatik temizlik, bekleme süresi ayarı."""
+"""Çöp kutusu testleri."""
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select, update
@@ -30,7 +30,7 @@ def _trash(client):
 
 
 def _age_trash(session_factory, days):
-    """Çöpteki her şeyin atılma zamanını `days` gün geriye çeker (süre dolmasını taklit eder)."""
+    """Çöpteki her şeyin atılma zamanını [days] gün geriye çeker."""
     past = datetime.now(timezone.utc) - timedelta(days=days)
     with session_factory() as db:
         db.execute(update(File).where(File.deleted_at.is_not(None)).values(deleted_at=past))
@@ -73,7 +73,7 @@ def test_folder_in_trash_hides_its_contents_and_summarises_them(client, storage,
     client.delete(f"/folders/{top['id']}")
 
     trash = _trash(client)
-    assert trash["files"] == []  # klasörün içindekiler ayrıca listelenmez
+    assert trash["files"] == []
     assert len(trash["folders"]) == 1
     f = trash["folders"][0]
     assert f["id"] == top["id"] and f["name"] == "Üst" and f["color"] == "#1E88E5"
@@ -113,19 +113,18 @@ def test_file_trashed_before_its_folder_stays_in_trash_when_folder_is_restored(c
     folder = _folder(client, "Klasör")
     early = _upload(client, storage, "once.txt", folder_id=folder["id"])
     _upload(client, storage, "sonra.txt", folder_id=folder["id"])
-    client.delete(f"/files/{early['id']}")        # önce tek başına
-    client.delete(f"/folders/{folder['id']}")     # sonra klasör (sonra.txt ile birlikte)
+    client.delete(f"/files/{early['id']}")
+    client.delete(f"/folders/{folder['id']}")
 
     trash = _trash(client)
-    assert [f["id"] for f in trash["files"]] == [early["id"]]  # ayrıca görünür
+    assert [f["id"] for f in trash["files"]] == [early["id"]]
     assert [f["id"] for f in trash["folders"]] == [folder["id"]]
-    assert trash["folders"][0]["file_count"] == 1  # yalnızca birlikte atılan sonra.txt
+    assert trash["folders"][0]["file_count"] == 1
 
     client.post("/trash/restore", json={"folder_ids": [folder["id"]]})
     assert [f["name"] for f in client.get("/files", params={"folder_id": folder["id"]}).json()] == ["sonra.txt"]
     assert [f["id"] for f in _trash(client)["files"]] == [early["id"]]
 
-    # Klasör artık yerinde: tek başına geri yüklenen dosya kendi klasörüne döner
     client.post("/trash/restore", json={"file_ids": [early["id"]]})
     names = sorted(f["name"] for f in client.get("/files", params={"folder_id": folder["id"]}).json())
     assert names == ["once.txt", "sonra.txt"]
@@ -139,7 +138,7 @@ def test_restore_file_whose_folder_is_still_in_trash_goes_to_top_level(client, s
     client.delete(f"/folders/{folder['id']}")
 
     client.post("/trash/restore", json={"file_ids": [early["id"]]})
-    assert [f["name"] for f in client.get("/files").json()] == ["once.txt"]  # en üst seviyede
+    assert [f["name"] for f in client.get("/files").json()] == ["once.txt"]
     assert [f["id"] for f in _trash(client)["folders"]] == [folder["id"]]
 
 
@@ -147,7 +146,7 @@ def test_restore_folder_with_name_conflict_is_renamed(client, storage, login_as)
     login_as(uid="u1")
     old = _folder(client, "Belgeler")
     client.delete(f"/folders/{old['id']}")
-    _folder(client, "Belgeler")  # çöpteki ad yeni klasörü engellemez
+    _folder(client, "Belgeler")
 
     client.post("/trash/restore", json={"folder_ids": [old["id"]]})
     assert sorted(f["name"] for f in client.get("/folders").json()) == [
@@ -179,13 +178,10 @@ def test_trashed_file_can_be_previewed_but_not_modified(client, storage, login_a
     login_as(uid="u1")
     f = _upload(client, storage)
     client.delete(f"/files/{f['id']}")
-    # Çöp kutusunda ön izleme için okuma uçları açık...
     assert client.get(f"/files/{f['id']}").status_code == 200
     assert client.get(f"/files/{f['id']}/download").status_code == 200
-    # ...ama değiştirmek / tamamlamak yok.
     assert client.patch(f"/files/{f['id']}", json={"favorite": True}).status_code == 404
     assert client.post(f"/files/{f['id']}/complete").status_code == 404
-    # Normal listelerde yine görünmez.
     assert client.get("/files").json() == []
 
 
@@ -215,7 +211,6 @@ def test_open_trashed_folder_shows_its_contents(client, storage, login_as):
     assert [f["name"] for f in body["files"]] == ["a.txt"]
     assert body["files"][0]["days_left"] == 30
 
-    # İç içe klasör de açılır ve dosyaları ön izlenebilir.
     inner = client.get(f"/trash/folders/{sub['id']}").json()
     assert [f["name"] for f in inner["files"]] == ["b.txt"]
     assert client.get(f"/files/{b['id']}/download").status_code == 200
@@ -250,7 +245,7 @@ def test_permanent_delete_only_touches_trashed_items(client, storage, login_as):
     client.delete(f"/files/{gone['id']}")
 
     r = client.post("/trash/delete", json={"file_ids": [live["id"], gone["id"]]})
-    assert r.json() == {"count": 1}  # canlı dosya yok sayıldı
+    assert r.json() == {"count": 1}
     assert [f["id"] for f in client.get("/files").json()] == [live["id"]]
     assert client.get("/me").json()["used_storage"] == 500
     assert len(storage.deleted) == 1
@@ -298,20 +293,17 @@ def test_ids_required(client, login_as):
     assert client.post("/trash/delete", json={"file_ids": [], "folder_ids": []}).status_code == 422
 
 
-# --- Süre dolunca otomatik silme ------------------------------------------------
-
-
 def test_listing_trash_purges_expired_items(client, storage, login_as, session_factory):
     login_as(uid="u1")
     f = _upload(client, storage, "eski.txt", 800)
     client.delete(f"/files/{f['id']}")
 
     _age_trash(session_factory, 29)
-    assert len(_trash(client)["files"]) == 1  # 29 gün: henüz süre dolmadı
+    assert len(_trash(client)["files"]) == 1
     assert _trash(client)["files"][0]["days_left"] == 1
 
     _age_trash(session_factory, 31)
-    assert _trash(client)["files"] == []  # 31 gün: kalıcı silindi
+    assert _trash(client)["files"] == []
     assert client.get("/me").json()["used_storage"] == 0
     assert len(storage.deleted) == 1
 
@@ -327,7 +319,7 @@ def test_expired_folder_is_purged_with_its_contents(client, storage, login_as, s
     _age_trash(session_factory, 31)
     with session_factory() as db:
         user = db.scalar(select(User))
-        assert purge_expired(db, storage, user_id=user.id) == 4  # klasör + alt klasör + 2 dosya
+        assert purge_expired(db, storage, user_id=user.id) == 4
     with session_factory() as db:
         assert list(db.scalars(select(Folder))) == []
         assert list(db.scalars(select(File))) == []
@@ -346,7 +338,7 @@ def test_retention_setting_changes_expiry(client, storage, login_as, session_fac
     assert _trash(client)["retention_days"] == 7
     assert _trash(client)["files"][0]["days_left"] == 7
 
-    _age_trash(session_factory, 8)  # 30 günlük varsayılanda silinmezdi, 7 günlükte silinir
+    _age_trash(session_factory, 8)
     assert _trash(client)["files"] == []
     assert len(storage.deleted) == 1
 
@@ -367,7 +359,7 @@ def test_purge_without_storage_skips_files_but_keeps_them(client, storage, login
     _age_trash(session_factory, 31)
 
     with session_factory() as db:
-        assert purge_expired(db, None) == 0  # depolama yok: nesneler silinemez, kayıt da silinmez
+        assert purge_expired(db, None) == 0
     with session_factory() as db:
         assert len(list(db.scalars(select(File)))) == 1
     with session_factory() as db:
@@ -378,7 +370,7 @@ def test_restore_file_with_name_conflict_gets_restored_suffix(client, storage, l
     login_as(uid="u1")
     old = _upload(client, storage, "rapor.pdf")
     client.delete(f"/files/{old['id']}")
-    _upload(client, storage, "rapor.pdf")  # aynı ad artık boş: yeni dosya adını aldı
+    _upload(client, storage, "rapor.pdf")
 
     assert client.post("/trash/restore", json={"file_ids": [old["id"]]}).json() == {"count": 1}
     names = sorted(f["name"] for f in client.get("/files").json())

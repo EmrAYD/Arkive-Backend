@@ -18,7 +18,7 @@ log = logging.getLogger(__name__)
 
 
 def run_trash_purge() -> int:
-    """Süresi dolan çöp öğelerini kalıcı siler (her kullanıcı kendi bekleme süresine göre)."""
+    """Süresi dolan çöp öğelerini kalıcı siler."""
     with SessionLocal() as db:
         return purge_expired(db, get_optional_storage())
 
@@ -29,13 +29,13 @@ async def _purge_loop() -> None:
             purged = await asyncio.to_thread(run_trash_purge)
             if purged:
                 log.info("Çöp kutusundan %d öğe kalıcı silindi", purged)
-        except Exception:  # görev hiçbir koşulda ölmesin; bir sonraki turda yeniden denenir
+        except Exception:
             log.exception("Çöp temizliği başarısız")
         await asyncio.sleep(settings.trash_purge_interval_seconds)
 
 
 def fail_unfinished_summaries() -> int:
-    """Önceki süreçte yarım kalan bulut özetlerini "başarısız" yapar (işler bellekteydi; bkz. app.summary_jobs)."""
+    """Önceki süreçte yarım kalan bulut özetlerini "başarısız" yapar."""
     with SessionLocal() as db:
         return ai_results.fail_unfinished(db)
 
@@ -46,7 +46,7 @@ async def lifespan(_app: FastAPI):
         unfinished = await asyncio.to_thread(fail_unfinished_summaries)
         if unfinished:
             log.info("Yarım kalan %d özet başarısız sayıldı (sunucu yeniden başladı)", unfinished)
-    except Exception:  # açılış bunun yüzünden durmasın
+    except Exception:
         log.exception("Yarım kalan özetler işaretlenemedi")
     task = asyncio.create_task(_purge_loop())
     try:
@@ -56,7 +56,6 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="Arkive API", version="0.1.0", lifespan=lifespan)
-# İsteğin dili (Accept-Language: tr / en): hata mesajları bu dilde döner (bkz. app/i18n.py).
 app.add_middleware(i18n.LanguageMiddleware)
 app.include_router(me.router)
 app.include_router(folders.router)
@@ -67,7 +66,7 @@ app.include_router(trash.router)
 
 @app.exception_handler(StorageError)
 def storage_error_handler(_request: Request, _exc: StorageError) -> JSONResponse:
-    """RustFS'e ulaşılamadığında ya da hata verdiğinde istemciye anlaşılır bir 503 döner."""
+    """Depolamaya ulaşılamazsa 503 döner."""
     return JSONResponse(
         status_code=503, content={"detail": i18n.translate("Dosya depolama şu anda kullanılamıyor")}
     )
@@ -75,7 +74,7 @@ def storage_error_handler(_request: Request, _exc: StorageError) -> JSONResponse
 
 @app.exception_handler(StarletteHTTPException)
 async def translated_http_exception_handler(request: Request, exc: StarletteHTTPException):
-    """Hata mesajını isteğin diline çevirir (mesajlar kodda Türkçedir), sonra FastAPI'nin kendi işleyicisine bırakır."""
+    """Hata mesajını isteğin diline çevirir."""
     if exc.detail is not None:
         exc = StarletteHTTPException(exc.status_code, i18n.translate_detail(exc.detail), headers=exc.headers)
     return await http_exception_handler(request, exc)

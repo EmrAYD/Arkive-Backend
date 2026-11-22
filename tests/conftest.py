@@ -1,6 +1,5 @@
 import os
 
-# app.config içe aktarılmadan önce ayarlanmalı.
 os.environ.setdefault("DATABASE_URL", "sqlite://")
 os.environ.setdefault("FIREBASE_PROJECT_ID", "arkive-test")
 
@@ -39,14 +38,13 @@ def client(session_factory):
             db.close()
 
     app.dependency_overrides[get_db] = override_get_db
-    # TestClient'ı "with" olmadan kullanıyoruz: lifespan (Firebase init) çalışmaz.
     yield TestClient(app)
     app.dependency_overrides.clear()
 
 
 @pytest.fixture()
 def login_as(client):
-    """Belirli Firebase claim'leriyle giriş yapmış gibi davranır."""
+    """Verilen Firebase bilgileriyle giriş yapmış gibi davranır."""
 
     def _login(**claims):
         app.dependency_overrides[get_token_claims] = lambda: claims
@@ -55,14 +53,11 @@ def login_as(client):
 
 
 class FakeStorage:
-    """RustFS yerine bellekte çalışan sahte depolama (testler ağa çıkmaz).
-
-    `objects`: anahtar -> boyut. Test, istemcinin yüklemesini `storage.objects[key] = boyut` ile taklit eder.
-    """
+    """Bellekte çalışan sahte depolama. [objects] anahtardan boyuta."""
 
     def __init__(self):
         self.objects: dict[str, int] = {}
-        self.contents: dict[str, bytes] = {}   # özetleme testleri için nesne içerikleri
+        self.contents: dict[str, bytes] = {}
         self.deleted: list[str] = []
         self.last_put = None
 
@@ -77,7 +72,7 @@ class FakeStorage:
         return self.objects.get(key)
 
     def read_object(self, key, max_bytes):
-        data = self.contents.get(key, b"")  # içerik verilmemiş testlerde boş dosya
+        data = self.contents.get(key, b"")
         if len(data) > max_bytes:
             raise ValueError("object too large")
         return data

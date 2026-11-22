@@ -25,7 +25,6 @@ def test_create_root_folder_defaults_to_home(client, login_as):
 
 
 def test_folders_can_no_longer_be_created_in_ai_results(client, login_as):
-    # AI Sonuçlarım sayfası artık klasör değil, özetlerin listesidir: klasörler yalnızca ana sayfada.
     login_as(uid="u1")
     assert _create(client, "Özetler", location="ai_results").status_code == 422
     parent = _create(client, "Belgeler").json()
@@ -64,9 +63,9 @@ def test_same_name_allowed_in_other_places(client, login_as):
     a = _create(client, "A").json()
     b = _create(client, "B").json()
     assert _create(client, "Ortak", parent_id=a["id"]).status_code == 201
-    assert _create(client, "Ortak", parent_id=b["id"]).status_code == 201  # başka üst klasör
-    assert _create(client, "Ortak").status_code == 201  # kökte
-    assert _create(client, "Ortak").status_code == 409  # kökte ikincisi
+    assert _create(client, "Ortak", parent_id=b["id"]).status_code == 201
+    assert _create(client, "Ortak").status_code == 201
+    assert _create(client, "Ortak").status_code == 409
 
 
 def test_same_name_allowed_for_different_users(client, login_as):
@@ -81,8 +80,8 @@ def test_list_roots_by_location(client, login_as):
     _create(client, "b-home")
     _create(client, "A-home")
 
-    home = client.get("/folders").json()  # varsayılan: home
-    assert [f["name"] for f in home] == ["A-home", "b-home"]  # harf farkı yok sayılarak sıralı
+    home = client.get("/folders").json()
+    assert [f["name"] for f in home] == ["A-home", "b-home"]
     assert client.get("/folders", params={"location": "home"}).json() == home
 
 
@@ -116,7 +115,7 @@ def test_cannot_touch_other_users_folders(client, login_as):
     assert _create(client, "Sızma", parent_id=f["id"]).status_code == 404
     assert client.get("/folders").json() == []
 
-    login_as(uid="u1")  # asıl sahibin klasörü bozulmadı
+    login_as(uid="u1")
     assert client.get(f"/folders/{f['id']}").json()["name"] == "Gizli"
 
 
@@ -128,7 +127,6 @@ def test_rename(client, login_as):
     r = client.patch(f"/folders/{a['id']}", json={"name": " Yeni "})
     assert r.status_code == 200 and r.json()["name"] == "Yeni"
     assert client.patch(f"/folders/{a['id']}", json={"name": "b"}).status_code == 409
-    # Kendi adını (harf farkıyla) vermek çakışma sayılmaz.
     assert client.patch(f"/folders/{a['id']}", json={"name": "YENİ"}).status_code == 200
     assert client.patch(f"/folders/{a['id']}", json={"name": ""}).status_code == 422
 
@@ -142,13 +140,11 @@ def test_delete_moves_subtree_to_trash_and_trash_removes_it(client, login_as, se
 
     assert client.delete(f"/folders/{root['id']}").status_code == 204
 
-    # Listelerden ve tek tek erişimden kayboldu...
     assert [f["name"] for f in client.get("/folders").json()] == ["Dokunulmaz"]
     assert client.get(f"/folders/{root['id']}").status_code == 404
     assert client.get("/folders", params={"parent_id": child["id"]}).status_code == 404
     assert client.get(f"/folders/{other['id']}").status_code == 200
     assert client.delete(f"/folders/{root['id']}").status_code == 404
-    # ...ama veritabanında duruyor (çöpte)
     with session_factory() as db:
         assert len(list(db.scalars(select(Folder.name)))) == 4
 
@@ -158,12 +154,12 @@ def test_delete_moves_subtree_to_trash_and_trash_removes_it(client, login_as, se
 
 
 def test_db_unique_index_blocks_duplicates_even_without_app_check(client, login_as, session_factory):
-    """Uygulama kontrolü atlansa bile veritabanı çift kaydı reddetmeli (yarış durumu güvencesi)."""
+    """Uygulama denetimi atlansa da veritabanı aynı adı reddetmeli."""
     import pytest
     from sqlalchemy.exc import IntegrityError
 
     login_as(uid="u1")
-    client.get("/me")  # kullanıcıyı oluştur
+    client.get("/me")
     root = _create(client, "Kök").json()
     _create(client, "Alt", parent_id=root["id"])
 
@@ -181,16 +177,13 @@ def test_db_unique_index_blocks_duplicates_even_without_app_check(client, login_
             db.commit()
 
 
-# --- Renk ve favori ------------------------------------------------------------
-
-
 def test_color_and_favorite_defaults_and_create(client, login_as):
     login_as(uid="u1")
     plain = _create(client, "Düz").json()
     assert plain["color"] is None and plain["favorite"] is False
 
     fancy = _create(client, "Renkli", color="#1e88e5", favorite=True).json()
-    assert fancy["color"] == "#1E88E5"  # büyük harfe çevrilir
+    assert fancy["color"] == "#1E88E5"
     assert fancy["favorite"] is True
 
 
@@ -200,17 +193,13 @@ def test_invalid_color_is_422(client, login_as):
         assert _create(client, "X", color=bad).status_code == 422, bad
 
 
-# --- Emoji ---------------------------------------------------------------------
-
-
 def test_emoji_defaults_to_none_and_is_saved_on_create(client, login_as):
     login_as(uid="u1")
     assert _create(client, "Düz").json()["emoji"] is None
 
     f = _create(client, "Fotoğraflar", emoji="📷", color="#1E88E5").json()
-    assert f["emoji"] == "📷" and f["color"] == "#1E88E5"  # emoji ve renk birlikte kullanılabilir
+    assert f["emoji"] == "📷" and f["color"] == "#1E88E5"
 
-    # Birleşik emojiler (ZWJ dizisi, bayrak, tuş takımı) birkaç karakterden oluşur ve olduğu gibi saklanır.
     for combo in ["👨\u200d👩\u200d👧", "🇹🇷", "1\ufe0f\u20e3", "❤\ufe0f"]:
         assert _create(client, f"E-{combo}", emoji=combo).json()["emoji"] == combo
 
@@ -234,14 +223,13 @@ def test_patch_emoji_set_change_clear_and_leave(client, login_as):
     r = client.patch(f"/folders/{f['id']}", json={"emoji": "📁"}).json()
     assert r["emoji"] == "📁" and r["color"] == "#112233"
 
-    # Başka bir alan değişince emoji olduğu gibi kalır.
     r = client.patch(f"/folders/{f['id']}", json={"favorite": True}).json()
     assert r["emoji"] == "📁"
 
     r = client.patch(f"/folders/{f['id']}", json={"emoji": "🎵"}).json()
     assert r["emoji"] == "🎵"
 
-    r = client.patch(f"/folders/{f['id']}", json={"emoji": None}).json()  # emojiyi sil
+    r = client.patch(f"/folders/{f['id']}", json={"emoji": None}).json()
     assert r["emoji"] is None and r["color"] == "#112233"
 
     assert client.patch(f"/folders/{f['id']}", json={"emoji": "abc"}).status_code == 422
@@ -261,7 +249,7 @@ def test_patch_only_changes_sent_fields(client, login_as):
     r = client.patch(f"/folders/{f['id']}", json={"favorite": True}).json()
     assert r["favorite"] is True and r["color"] == "#112233" and r["name"] == "A"
 
-    r = client.patch(f"/folders/{f['id']}", json={"color": None}).json()  # rengi sil
+    r = client.patch(f"/folders/{f['id']}", json={"color": None}).json()
     assert r["color"] is None and r["favorite"] is True
 
     r = client.patch(f"/folders/{f['id']}", json={"color": "#abcdef", "name": "B"}).json()
@@ -274,9 +262,6 @@ def test_patch_rejects_empty_or_null_required_fields(client, login_as):
     assert client.patch(f"/folders/{f['id']}", json={}).status_code == 422
     assert client.patch(f"/folders/{f['id']}", json={"name": None}).status_code == 422
     assert client.patch(f"/folders/{f['id']}", json={"favorite": None}).status_code == 422
-
-
-# --- Klasör taşıma (PATCH parent_id) ---------------------------------------
 
 
 def _move(client, folder_id, parent_id):
@@ -293,7 +278,7 @@ def test_move_folder_into_another_and_back_to_root(client, login_as):
     assert r.json()["parent_id"] == a["id"] and r.json()["location"] == "home"
     assert [f["id"] for f in client.get("/folders", params={"parent_id": a["id"]}).json()] == [b["id"]]
 
-    r = _move(client, b["id"], None)  # null = ana sayfanın en üstü
+    r = _move(client, b["id"], None)
     assert r.status_code == 200 and r.json()["parent_id"] is None
 
 
@@ -304,10 +289,8 @@ def test_move_keeps_subtree_and_omitted_parent_keeps_place(client, login_as):
     c = _create(client, "C", parent_id=b["id"]).json()
 
     assert _move(client, b["id"], a["id"]).status_code == 200
-    # parent_id gönderilmeyen güncelleme klasörü yerinde bırakır
     r = client.patch(f"/folders/{b['id']}", json={"favorite": True}).json()
     assert r["parent_id"] == a["id"]
-    # alt klasör hâlâ B'nin içinde
     assert client.get(f"/folders/{c['id']}").json()["parent_id"] == b["id"]
 
 
@@ -326,7 +309,7 @@ def test_move_folder_name_conflict_is_409(client, login_as):
     login_as(uid="u1")
     a = _create(client, "A").json()
     _create(client, "Aynı", parent_id=a["id"])
-    other = _create(client, "aynı").json()  # kökte; büyük/küçük harf farkı yok sayılır
+    other = _create(client, "aynı").json()
     assert _move(client, other["id"], a["id"]).status_code == 409
 
 

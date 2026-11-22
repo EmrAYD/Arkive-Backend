@@ -1,4 +1,4 @@
-"""ai_results.result_file_id: sonucun dosyası; dosya kalıcı silinince satır da silinir (yeniden özetlenebilir)
+"""ai_results.result_file_id
 
 Revision ID: 0017
 Revises: 0016
@@ -33,7 +33,6 @@ def upgrade() -> None:
         )
         batch.create_index("ix_ai_results_result_file_id", ["result_file_id"])
 
-    # Eski kayıtlarda sonuç dosyasının kimliği result JSON'unun içindeydi: sütuna taşınır, JSON'dan çıkarılır.
     bind = op.get_bind()
     for row_id, result in bind.execute(sa.select(_ai.c.id, _ai.c.result)).all():
         if isinstance(result, str):

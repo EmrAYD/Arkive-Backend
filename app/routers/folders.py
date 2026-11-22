@@ -14,16 +14,8 @@ from app.schemas import FolderCreate, FolderOut, FolderUpdate
 router = APIRouter(prefix="/folders", tags=["folders"])
 
 
-# --- Yardımcı fonksiyonlar -------------------------------------------------
-
-
 def get_owned_folder(db: Session, user: User, folder_id: uuid.UUID) -> Folder:
-    """Klasörü getirir; yalnızca isteği yapan kullanıcıya aitse.
-
-    Başkasının klasörü için 403 (yasak) yerine 404 (yok) döneriz: böylece bir
-    klasör id'sinin sistemde var olup olmadığı dışarıdan öğrenilemez.
-    """
-    # Çöpteki klasör (deleted_at dolu) normal akışta yok sayılır; çöp kutusu işlemleri app/trash.py'dedir.
+    """Klasörü döner; başkasınınki için 404."""
     folder = db.scalar(
         select(Folder).where(
             Folder.id == folder_id, Folder.user_id == user.id, Folder.deleted_at.is_(None)
@@ -42,15 +34,10 @@ def _name_taken(
     name: str,
     exclude_id: uuid.UUID | None = None,
 ) -> bool:
-    """Aynı yerde (aynı üst klasör, kökse aynı sayfa) aynı adlı klasör var mı?
-
-    Büyük/küçük harf farkı yok sayılır ("Belgeler" ile "belgeler" aynı kabul edilir).
-    Veritabanındaki benzersiz indeks yalnızca birebir aynı adı yakalar; bu kontrol
-    kullanıcıya düzgün bir hata mesajı verebilmek ve harf farkını da yakalamak içindir.
-    """
+    """Aynı yerde aynı adlı klasör var mı; büyük/küçük harf fark etmez."""
     query = select(func.count()).select_from(Folder).where(
         Folder.user_id == user_id,
-        Folder.deleted_at.is_(None),  # çöpteki klasör adı bloke etmez
+        Folder.deleted_at.is_(None),
         func.lower(Folder.name) == name.lower(),
     )
     if parent_id is None:
@@ -65,19 +52,15 @@ def _name_taken(
 _DUPLICATE_NAME = "Bu konumda aynı adlı bir klasör zaten var"
 
 
-# --- Uç noktalar -----------------------------------------------------------
-
-
 @router.post("", response_model=FolderOut, status_code=status.HTTP_201_CREATED)
 def create_folder(
     body: FolderCreate,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> Folder:
-    """Yeni klasör oluşturur (kökte ya da başka bir klasörün içinde)."""
+    """Yeni klasör oluşturur."""
     if body.parent_id is not None:
         parent = get_owned_folder(db, user, body.parent_id)
-        # Alt klasör, üst klasörün sayfasında görünür. Farklı bir konum istenirse çelişki var demektir.
         if body.location is not None and body.location.value != parent.location:
             raise HTTPException(
                 status.HTTP_400_BAD_REQUEST,
@@ -103,8 +86,6 @@ def create_folder(
     try:
         db.commit()
     except IntegrityError:
-        # İki istek aynı anda aynı adı oluşturmaya çalıştıysa kontrolü ikisi de geçmiş olabilir;
-        # veritabanındaki benzersiz indeks ikincisini reddeder.
         db.rollback()
         raise HTTPException(status.HTTP_409_CONFLICT, _DUPLICATE_NAME)
     return folder
@@ -126,17 +107,12 @@ def list_folders(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> list[Folder]:
-    """Bir seviyedeki klasörleri listeler (iç içe olanlar ayrı ayrı istenir).
-
-    - `GET /folders?location=home`        → ana sayfanın kök klasörleri
-    - `GET /folders?parent_id=<id>`       → o klasörün içindeki klasörler
-    - `GET /folders?favorite=true`        → tüm favori klasörler ("Favorilerim" sayfası)
-    """
+    """Bir seviyedeki klasörler ya da tüm favoriler."""
     query = select(Folder).where(Folder.user_id == user.id, Folder.deleted_at.is_(None))
     if favorite:
         query = query.where(Folder.favorite.is_(True))
     elif parent_id is not None:
-        get_owned_folder(db, user, parent_id)  # yoksa / başkasınınsa 404
+        get_owned_folder(db, user, parent_id)
         query = query.where(Folder.parent_id == parent_id)
     else:
         query = query.where(Folder.parent_id.is_(None), Folder.location == location.value)
@@ -159,11 +135,7 @@ def update_folder(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> Folder:
-    """Klasörün adını, rengini, favori durumunu ve/veya yerini günceller (yalnızca gönderilen alanlar).
-
-    `parent_id` gönderilirse klasör (alt klasörleri ve dosyalarıyla birlikte) o klasörün içine taşınır;
-    `null` ana sayfanın en üstüne taşır. Klasör kendi içine ya da kendi alt klasörlerinin içine taşınamaz.
-    """
+    """Klasörün adını, rengini, favori durumunu ya da yerini günceller."""
     folder = get_owned_folder(db, user, folder_id)
     sent = body.model_fields_set
 
@@ -174,7 +146,6 @@ def update_folder(
     if moving:
         if new_parent_id is not None:
             target = get_owned_folder(db, user, new_parent_id)
-            # Hedeften köke doğru yürürüz; yolda taşınan klasörü görürsek hedef onun içindedir (döngü olurdu).
             cursor: Folder | None = target
             while cursor is not None:
                 if cursor.id == folder.id:
@@ -214,11 +185,7 @@ def delete_folder(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> Response:
-    """Klasörü, alt klasörlerini ve içindeki dosyaları ÇÖP KUTUSUNA atar (kalıcı silme: `/trash`).
-
-    Hiçbir şey silinmez: öğeler `deleted_at` ile işaretlenir, geri yüklenebilir. RustFS nesneleri ve kullanım
-    sayacı, çöpten kalıcı silinene (ya da bekleme süresi dolana) kadar olduğu gibi kalır.
-    """
+    """Klasörü içindekilerle birlikte çöp kutusuna atar."""
     folder = get_owned_folder(db, user, folder_id)
     trash_logic.trash_folder(db, folder)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

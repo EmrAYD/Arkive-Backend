@@ -1,7 +1,4 @@
-"""file_summaries tablosu kaldırıldı: özetler yalnızca ai_results tablosunda saklanır
-
-Mevcut özetler ai_results satırlarına taşınır (kaynak dosya = aynı kullanıcının aynı içerikli bir dosyası; böyle bir dosya
-kalmamış özetler zaten sahipsizdi, atılır). Özet metni, kaynak (local/cloud) ve model `result` JSON'una yazılır.
+"""file_summaries tablosu kaldırılır; özetler ai_results'a taşınır
 
 Revision ID: 0016
 Revises: 0015

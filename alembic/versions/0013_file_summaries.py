@@ -1,4 +1,4 @@
-"""file_summaries tablosu ve files.content_hash: yapay zeka özetleri (aynı içerik tek özeti paylaşır)
+"""file_summaries tablosu ve files.content_hash
 
 Revision ID: 0013
 Revises: 0012

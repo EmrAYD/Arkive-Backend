@@ -45,9 +45,7 @@ log = logging.getLogger(__name__)
 def _get_owned_file(
     db: Session, user: User, file_id: uuid.UUID, include_trashed: bool = False
 ) -> File:
-    """Dosya yalnızca sahibine görünür; başkasınınki için 404 (varlığı bile sızdırılmaz)."""
-    # Çöpteki dosya (deleted_at dolu) normal akışta yok sayılır; çöp kutusu işlemleri app/trash.py'dedir.
-    # include_trashed: yalnızca okuma uçları (bilgi, indirme adresi) çöpteki dosyayı da açar; çöp kutusunda ön izleme için.
+    """Dosyayı döner; başkasınınki için 404."""
     query = select(File).where(File.id == file_id, File.user_id == user.id)
     if not include_trashed:
         query = query.where(File.deleted_at.is_(None))
@@ -58,11 +56,7 @@ def _get_owned_file(
 
 
 def _pending_upload_bytes(db: Session, user_id: uuid.UUID) -> int:
-    """Başlatılmış ama henüz tamamlanmamış (ve süresi dolmamış) yüklemelerin toplam boyutu.
-
-    Kota denetimine eklenir; yoksa bir kullanıcı çok sayıda yüklemeyi aynı anda başlatıp
-    henüz kullanım sayacına yansımadıkları için sınırı aşabilirdi.
-    """
+    """Tamamlanmamış yüklemelerin toplam boyutu; kota denetimine eklenir."""
     cutoff = datetime.now(timezone.utc) - timedelta(seconds=settings.upload_url_expires_seconds + 60)
     return db.scalar(
         select(func.coalesce(func.sum(File.size), 0)).where(
@@ -78,8 +72,7 @@ def init_upload(
     db: Session = Depends(get_db),
     storage: Storage = Depends(get_storage),
 ) -> FileInitResponse:
-    """1. adım: yüklemeyi başlatır. Kuralları denetler, kaydı 'uploading' durumunda açar ve
-    dosyanın doğrudan RustFS'e yükleneceği süreli, imzalı adresi döner."""
+    """Yüklemeyi başlatır: kayıt açar ve depolamaya yükleme adresi döner."""
     plan_name, storage_limit = current_plan(db, user)
 
     if body.size > max_file_size(plan_name):
@@ -95,20 +88,17 @@ def init_upload(
         )
 
     if body.folder_id is not None:
-        get_owned_folder(db, user, body.folder_id)  # yoksa / başkasınınsa 404
+        get_owned_folder(db, user, body.folder_id)
 
     file_id = uuid.uuid4()
     file = File(
         id=file_id,
         user_id=user.id,
         folder_id=body.folder_id,
-        # Hedefte aynı adlı dosya varsa "ad (1)", "ad (2)"… olur (app/naming.py); istemci adı yanıttan okur.
         name=unique_file_name(db, user.id, body.folder_id, body.name),
         size=body.size,
         mime_type=body.mime_type,
         status="uploading",
-        # Nesne adı kullanıcının verdiği dosya adından bağımsızdır: özel karakter, çakışma ve
-        # başkasının dosyasının üzerine yazma sorunu olmaz. Dosyanın görünen adı veritabanında durur.
         storage_key=f"{user.id}/{file_id}",
     )
     db.add(file)
@@ -132,11 +122,10 @@ def complete_upload(
     db: Session = Depends(get_db),
     storage: Storage = Depends(get_storage),
 ) -> File:
-    """2. adım: istemci yüklemeyi bitirdiğini bildirir. Backend istemciye güvenmez, nesneyi RustFS'te
-    kendisi kontrol eder; ancak orada ve bildirilen boyutta ise dosya 'ready' olur ve kullanım sayacı artar."""
+    """Yüklemeyi tamamlar. Dosya depolamada doğru boyuttaysa hazır olur."""
     file = _get_owned_file(db, user, file_id)
 
-    if file.status == "ready":  # tekrar çağrı: sayacı ikinci kez artırmadan aynı sonucu dön
+    if file.status == "ready":
         return file
     if file.status != "uploading":
         raise HTTPException(status.HTTP_409_CONFLICT, "Bu yükleme tamamlanamaz")
@@ -152,8 +141,6 @@ def complete_upload(
             status.HTTP_409_CONFLICT, "Yüklenen dosyanın boyutu bildirilenle uyuşmuyor"
         )
 
-    # "Yalnızca hâlâ uploading ise ready yap": aynı anda gelen iki tamamlama isteğinden yalnızca biri
-    # satırı değiştirebilir (rowcount == 1), kullanım sayacı da yalnızca onun tarafından artırılır.
     changed = db.execute(
         update(File).where(File.id == file.id, File.status == "uploading").values(status="ready")
     ).rowcount
@@ -163,13 +150,12 @@ def complete_upload(
         )
     db.commit()
     _hash_if_summarizable(db, file, storage)
-    db.refresh(file)  # has_summary, içerik özeti belli olduktan sonra yeniden hesaplanır
+    db.refresh(file)
     return file
 
 
 def _hash_if_summarizable(db: Session, file: File, storage: Storage) -> None:
-    """Özetlenebilir türdeki dosyanın içerik özetini çıkarır: aynı içerikle yeniden yüklenen dosya, daha önce
-    özetlenmiş kopyasının özetini hemen paylaşsın (AI düğmesi dolu gelsin). Başarısız olması yüklemeyi bozmaz."""
+    """Özetlenebilir dosyanın içerik özetini çıkarır; aynı içerik yeniden yüklenince özet hemen gelsin."""
     if file.content_hash is not None or summarize.kind_of(file.name, file.mime_type) is None:
         return
     if file.size > settings.summary_max_file_bytes:
@@ -192,14 +178,14 @@ def list_files(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> list[File]:
-    """Hazır (yüklemesi tamamlanmış) dosyalar: bir seviyedekiler ya da tüm favoriler."""
+    """Hazır dosyalar: bir klasördekiler ya da tüm favoriler."""
     query = select(File).where(
         File.user_id == user.id, File.status == "ready", File.deleted_at.is_(None)
     )
     if favorite:
         query = query.where(File.favorite.is_(True))
     elif folder_id is not None:
-        get_owned_folder(db, user, folder_id)  # yoksa / başkasınınsa 404
+        get_owned_folder(db, user, folder_id)
         query = query.where(File.folder_id == folder_id)
     else:
         query = query.where(File.folder_id.is_(None))
@@ -213,22 +199,15 @@ def update_file(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> File:
-    """Dosyanın görünen adını, favori durumunu ve/veya klasörünü (taşıma) günceller.
-
-    Yalnızca veritabanındaki kayıt değişir; RustFS'teki nesnenin adı (`<user_id>/<file_id>`)
-    değişmez, bu yüzden yeniden adlandırma ve taşıma anlıktır ve dosya içeriğine dokunmaz.
-    """
+    """Dosyanın adını, favori durumunu ya da klasörünü değiştirir. Depolamadaki nesneye dokunulmaz."""
     file = _get_owned_file(db, user, file_id)
     if file.status != "ready":
         raise HTTPException(status.HTTP_409_CONFLICT, "Dosya henüz hazır değil")
     sent = body.model_fields_set
 
-    # Önce doğrula, sonra değiştir: hata verirsek kayıtta yarım değişiklik kalmasın.
     if "folder_id" in sent and body.folder_id is not None:
-        get_owned_folder(db, user, body.folder_id)  # yoksa / başkasınınsa 404
+        get_owned_folder(db, user, body.folder_id)
 
-    # Yeni konumda aynı adlı başka dosya varsa ad otomatik "ad (1)", "ad (2)"… olur (hem yeniden adlandırmada
-    # hem taşımada); dosyanın kendisi karşılaştırmadan hariç tutulur.
     if "name" in sent or "folder_id" in sent:
         target_folder = body.folder_id if "folder_id" in sent else file.folder_id
         wanted = body.name if "name" in sent else file.name
@@ -249,12 +228,7 @@ def delete_file(
     db: Session = Depends(get_db),
     storage: Storage | None = Depends(get_optional_storage),
 ) -> Response:
-    """Hazır dosyayı ÇÖP KUTUSUNA atar (kalıcı silme: `/trash`). Dosya içeriği ve kullanım sayacı, çöpten
-    kalıcı silinene (ya da bekleme süresi dolana) kadar olduğu gibi kalır.
-
-    Yarım kalmış ('uploading'/'failed') kayıtlar çöpe değil doğrudan KALICI silinir: istemci iptal/hata
-    durumunda kendi açtığı kaydı bu yolla temizler, bunların geri yüklenecek bir içeriği yoktur.
-    """
+    """Dosyayı çöp kutusuna atar. Yarım kalmış yüklemeler doğrudan silinir."""
     file = _get_owned_file(db, user, file_id)
     if file.status == "ready":
         trash_logic.trash_file(db, file)
@@ -269,7 +243,7 @@ def get_file(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> File:
-    """Tek dosyanın bilgisi (ön izleme ekranı dosyayı yalnızca id'siyle açar)."""
+    """Tek dosyanın bilgisi."""
     file = _get_owned_file(db, user, file_id, include_trashed=True)
     if file.status != "ready":
         raise HTTPException(status.HTTP_409_CONFLICT, "Dosya henüz hazır değil")
@@ -283,7 +257,7 @@ def download_url(
     db: Session = Depends(get_db),
     storage: Storage = Depends(get_storage),
 ) -> DownloadUrlResponse:
-    """Dosyayı indirmek için kısa süreli, imzalı adres döner."""
+    """Dosyayı indirmek için kısa süreli adres döner."""
     file = _get_owned_file(db, user, file_id, include_trashed=True)
     if file.status != "ready":
         raise HTTPException(status.HTTP_409_CONFLICT, "Dosya henüz hazır değil")
@@ -299,7 +273,7 @@ def _summary_out(row: AIResult) -> SummaryOut:
 
 
 def _summarizable_file(db: Session, user: User, file_id: uuid.UUID) -> File:
-    """Özetlenebilir (hazır, desteklenen türde, çöpte olmayan) kendi dosyası; değilse uygun hata."""
+    """Özetlenebilir kendi dosyası; değilse uygun hata."""
     file = _get_owned_file(db, user, file_id)
     if file.status != "ready":
         raise HTTPException(status.HTTP_409_CONFLICT, "Dosya henüz hazır değil")
@@ -313,9 +287,7 @@ def _summarizable_file(db: Session, user: User, file_id: uuid.UUID) -> File:
 def _cached_summary(
     db: Session, user: User, file: File, storage: Storage, *, need_llm: bool = False
 ) -> tuple[AIResult | None, bytes | None]:
-    """(kayıtlı özet, dosya içeriği): dosyanın ya da aynı içerikli bir kopyasının özeti varsa (özet, None); yoksa
-    (None, özetlenecek içerik). İçerik özeti ilk kez burada hesaplanıyorsa kopyasının özeti de ancak şimdi aranabilir.
-    [need_llm]: bulut yapay zeka yapılandırılmamışsa dosyayı boşuna okumadan 503 verir."""
+    """Kayıtlı özeti ya da özetlenecek içeriği döner."""
     existing = ai_results.find_summary(db, user, file.content_hash)
     if existing is not None:
         return existing, None
@@ -329,7 +301,7 @@ def _cached_summary(
 
 
 def _read_and_hash(db: Session, file: File, storage: Storage) -> bytes:
-    """Dosyanın içeriğini okur ve (henüz yoksa) içerik özetini kaydeder."""
+    """Dosyayı okur ve içerik özetini kaydeder."""
     try:
         data = storage.read_object(file.storage_key, settings.summary_max_file_bytes)
     except ValueError:
@@ -346,7 +318,7 @@ def get_summary(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> SummaryOut:
-    """Dosyanın kayıtlı özeti (yoksa 404). Aynı içerikli bir kopyanın özeti de bu dosyanın özetidir."""
+    """Dosyanın kayıtlı özeti; yoksa 404."""
     file = _get_owned_file(db, user, file_id, include_trashed=True)
     row = ai_results.find_summary(db, user, file.content_hash)
     if row is None:
@@ -360,8 +332,7 @@ def delete_summary(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> Response:
-    """Dosyanın (ve aynı içerikli kopyalarının) özetini siler; dosya yeniden özetlenebilir ve ücretsiz plandaki özet
-    hakkı geri gelir. Özet yoksa 404."""
+    """Dosyanın ve aynı içerikli kopyalarının özetini siler."""
     file = _get_owned_file(db, user, file_id, include_trashed=True)
     if not ai_results.delete_summary(db, user, file.content_hash):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Bu dosyanın özeti yok")
@@ -369,13 +340,12 @@ def delete_summary(
 
 
 def _plan_error(code: str, message: str) -> HTTPException:
-    """Planın izin vermediği özetleme: 402, `detail` {code, message}. Uygulama bunu görünce Plus tanıtımını açar.
-    [code]: plus_required (bulut özeti Plus'a özel) / summary_limit (ücretsiz plandaki özet sınırı doldu)."""
+    """Planın izin vermediği özetleme için 402 hatası."""
     return HTTPException(status.HTTP_402_PAYMENT_REQUIRED, {"code": code, "message": message})
 
 
 def _summary_http_error(e: summarize.SummaryError) -> HTTPException:
-    """Özetleme hatasını HTTP hatasına çevirir. Kodlu hatalarda (parola gerekli/yanlış) `detail` {code, message} olur."""
+    """Özetleme hatasını HTTP hatasına çevirir."""
     if e.code:
         return HTTPException(e.status_code, {"code": e.code, "message": e.message})
     return HTTPException(e.status_code, e.message)
@@ -390,22 +360,7 @@ async def summarize_file(
     db: Session = Depends(get_db),
     storage: Storage = Depends(get_storage),
 ) -> SummaryOut:
-    """Dosyayı sunucudaki yapay zekayla özetler ve özeti kaydeder. Dosyanın (ya da aynı içerikli bir kopyasının)
-    özeti zaten varsa yeniden üretilmez, kayıtlı özet döner: aynı dosya ikinci kez özetlenemez.
-
-    Özet, belgenin ne olduğunu ve neleri içerdiğini anlatan tek paragraftır; uygulama onu açılır pencerede gösterir.
-    Dosya sunucuya yeniden yüklenmez; backend onu doğrudan depolamadan okur.
-
-    Bulut özeti Plus planına özeldir: ücretsiz plandaki kullanıcıya 402 döner (`detail.code`: plus_required).
-
-    Parolalı PDF/Word (DOCX, DOC) için gövdede `password` verilir; parola dosyayı bellekte açmak için kullanılır, saklanmaz.
-    Parola gerekiyorsa ve yoksa ya da yanlışsa 423 döner (`detail.code`: password_required / password_invalid).
-
-    Özetleme istemcinin bağlantısından bağımsız bir iş olarak çalışır ([app.summary_jobs]): uygulama arka plana alınır
-    ya da kapatılırsa (bağlantı koparsa) iş sürer ve sonuç kaydedilir. Aynı dosya için yeniden gelen istek yeni iş
-    başlatmaz, süren işe katılıp sonucunu bekler; uygulama yeniden bağlanınca böyle sonuca ulaşır (`join_only`: yalnızca
-    katıl, süren iş ya da kayıtlı özet yoksa 404). Özetlemeyi yalnızca `POST /files/{id}/summary/cancel` durdurur.
-    """
+    """Dosyayı sunucuda özetler ve kaydeder. Özet zaten varsa kayıtlı olan döner."""
     requested_at = time.monotonic()
     job_or_out = await run_in_threadpool(_start_cloud_summary, file_id, body, user, db, storage, requested_at)
     if isinstance(job_or_out, SummaryOut):
@@ -413,9 +368,8 @@ async def summarize_file(
     job = job_or_out
     while not job.done.is_set():
         if await request.is_disconnected():
-            # İstemci gitti (uygulama arka planda/kapalı): iş sürer, yanıtı okuyan olmadığı için beklemeyi bırakırız.
             raise HTTPException(499, "İstemci ayrıldı; özetleme sunucuda sürüyor.")
-        await asyncio.to_thread(job.done.wait, 0.5)  # iş biter bitmez döner; en geç yarım saniyede bağlantı yoklanır
+        await asyncio.to_thread(job.done.wait, 0.5)
     return job.outcome()
 
 
@@ -427,8 +381,7 @@ def _start_cloud_summary(
     storage: Storage,
     requested_at: float,
 ) -> SummaryOut | summary_jobs.Job:
-    """Özet isteğini hazırlar: kayıtlı özet varsa onu, aynı içerik için süren bir iş varsa onu, yoksa yeni başlatılan
-    işi döndürür. Plan, parola ve dosya hataları burada (iş başlamadan) HTTP hatası olarak döner."""
+    """Kayıtlı özeti, süren işi ya da yeni başlatılan işi döner. Hatalar iş başlamadan döner."""
     file = _summarizable_file(db, user, file_id)
     plan_name, _ = current_plan(db, user)
     if not cloud_summary_allowed(plan_name):
@@ -438,20 +391,19 @@ def _start_cloud_summary(
         return _summary_out(existing)
     running = summary_jobs.running(user.id, file.content_hash)
     if running is not None:
-        return running  # uygulama yeniden bağlandı (ya da aynı içerikli kopya): süren işin sonucu beklenir
+        return running
     if body is not None and body.join_only:
         raise HTTPException(
             status.HTTP_404_NOT_FOUND,
             {"code": "no_running_summary", "message": "Bu dosya için süren bir özetleme yok."},
         )
     if summary_jobs.cancel_requested(user.id, file.id, since=requested_at):
-        raise HTTPException(499, "Özetleme iptal edildi.")  # "Durdur", iş başlamadan geldi
-    # Parolalı dosya özetleme kaydı açılmadan çözülür: parola eksik/yanlışsa "başarısız" satırı oluşmaz.
+        raise HTTPException(499, "Özetleme iptal edildi.")
     try:
         data = summarize.unlock(data, file.name, file.mime_type, body.password if body else None)
     except summarize.SummaryError as e:
         raise _summary_http_error(e)
-    ai_row = ai_results.begin(db, file)  # ai_results: durum "processing"
+    ai_row = ai_results.begin(db, file)
     work = functools.partial(
         _run_cloud_summary,
         db.get_bind(), user.id, file.id, ai_row.id, data, _summary_language(body.language if body else None),
@@ -460,7 +412,7 @@ def _start_cloud_summary(
 
 
 def _summary_language(requested: str | None) -> str:
-    """Özetin dili: istemcinin istediği ("tr" / "en"), yoksa isteğin dili (Accept-Language), o da yoksa Türkçe."""
+    """Özetin dili: istemcinin istediği, yoksa isteğin dili."""
     return i18n.normalize(requested) or i18n.current()
 
 
@@ -473,8 +425,7 @@ def _run_cloud_summary(
     language: str,
     cancel: threading.Event,
 ) -> SummaryOut:
-    """Özetleme işinin kendisi (ayrı iş parçacığında, kendi veritabanı oturumuyla: isteğin oturumu istek bitince
-    kapanır). Sonuç kaydedilir; iptal edilir ya da başarısız olursa kayıt "başarısız" olur."""
+    """Özetleme işini ayrı iş parçacığında, kendi veritabanı oturumuyla çalıştırır."""
     with Session(bind=bind, autoflush=False, expire_on_commit=False) as db:
         user = db.get(User, user_id)
         file = db.get(File, file_id)
@@ -504,9 +455,7 @@ def cancel_summary(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> Response:
-    """Dosyanın süren bulut özetlemesini durdurur ("Durdur"). Süren çağrı kesilir, model sunucusu üretimi bırakır ve
-    kayıt "başarısız" olur; dosya sonra yeniden özetlenebilir. Süren iş yoksa (bitmiş ya da hiç başlamamış) bir şey
-    değişmez; iş henüz başlamadıysa (dosya okunuyorsa) başlamaz."""
+    """Süren bulut özetini durdurur; dosya sonra yeniden özetlenebilir."""
     file = _get_owned_file(db, user, file_id, include_trashed=True)
     summary_jobs.request_cancel(user.id, file.id, file.content_hash)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
@@ -520,11 +469,7 @@ def save_local_summary(
     db: Session = Depends(get_db),
     storage: Storage = Depends(get_storage),
 ) -> SummaryOut:
-    """Telefonda (cihazdaki yapay zekayla) üretilen özeti kaydeder. Dosyanın zaten özeti varsa mevcut özet korunur ve
-    o döner.
-
-    Ücretsiz planda en çok 3 dosyanın özeti olabilir; sınır doluysa yeni özet kaydedilmez, 402 döner
-    (`detail.code`: summary_limit)."""
+    """Telefonda çıkan özeti kaydeder. Ücretsiz planda sınır doluysa 402 döner."""
     file = _summarizable_file(db, user, file_id)
     existing, _ = _cached_summary(db, user, file, storage)
     if existing is not None:

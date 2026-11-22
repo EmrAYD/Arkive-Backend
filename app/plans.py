@@ -1,4 +1,4 @@
-"""Kullanıcının geçerli aboneliğini ve depolama sınırını bulur."""
+"""Kullanıcının geçerli planı ve depolama sınırı."""
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import or_, select
@@ -8,14 +8,11 @@ from app.models import SubscriptionPlan, User, UserSubscription
 
 FREE_PLAN_NAME = "Free"
 PLUS_PLAN_NAME = "Plus"
-# subscription_plans tablosunda Free satırı yoksa (ör. tablo elle boşaltılmışsa) kullanılan yedek sınır.
-FREE_FALLBACK_STORAGE_LIMIT = 100 * 1024**2  # 100 MB
+FREE_FALLBACK_STORAGE_LIMIT = 100 * 1024**2
 
-# Dosya başına boyut sınırı. Toplam sınırın (subscription_plans.storage_limit) aksine veritabanında tutulmaz,
-# yükleme başlarken kodda denetlenir. Listede olmayan plan Free gibi davranır.
 MAX_FILE_SIZE_BY_PLAN = {
-    "Free": 10 * 1024**2,  # 10 MB
-    "Plus": 2 * 1024**3,  # 2 GB (toplam sınır: 20 GB, subscription_plans tablosunda)
+    "Free": 10 * 1024**2,
+    "Plus": 2 * 1024**3,
 }
 
 
@@ -23,12 +20,6 @@ def max_file_size(plan_name: str) -> int:
     return MAX_FILE_SIZE_BY_PLAN.get(plan_name, MAX_FILE_SIZE_BY_PLAN[FREE_PLAN_NAME])
 
 
-# Yapay zeka özeti sınırları. Veritabanında tutulmaz, özet kaydedilirken kodda denetlenir. Listede olmayan plan Free gibi
-# davranır.
-#  - SUMMARY_LIMIT_BY_PLAN: en çok kaç dosyanın özeti olabilir (ai_results'taki tamamlanmış özetler); None: sınırsız.
-#    Kullanıcı bir özeti silince (ya da kaynak dosyası kalıcı silinince) yeri boşalır.
-#  - CLOUD_SUMMARY_PLANS: bulutta (sunucudaki yapay zekayla) özetleyebilen planlar; diğerleri yalnızca telefonda (cihazdaki
-#    yapay zekayla) özetler ve özeti PUT /files/{id}/summary ile kaydeder.
 SUMMARY_LIMIT_BY_PLAN: dict[str, int | None] = {
     "Free": 3,
     "Plus": None,
@@ -53,12 +44,7 @@ def cloud_summary_allowed(plan_name: str) -> bool:
 
 
 def current_plan(db: Session, user: User) -> tuple[str, int]:
-    """(plan adı, toplam depolama sınırı - bayt) döner.
-
-    Kural: kullanıcının şu an geçerli (durumu 'active' ve süresi dolmamış) aboneliği varsa o planı,
-    yoksa Free planı kullanılır. Birden fazla geçerli abonelik varsa en yüksek sınırlı olan seçilir.
-    Her kullanıcı için ayrıca "Free abonelik" satırı açmaya gerek kalmaz.
-    """
+    """Plan adını ve depolama sınırını döner. Geçerli abonelik yoksa Free kullanılır."""
     now = datetime.now(timezone.utc)
     paid = db.execute(
         select(SubscriptionPlan.name, SubscriptionPlan.storage_limit)
@@ -85,7 +71,6 @@ def current_plan(db: Session, user: User) -> tuple[str, int]:
     return FREE_PLAN_NAME, FREE_FALLBACK_STORAGE_LIMIT
 
 
-# Deneme aboneliğinin süresi (gün): Plus'a geçiş bir aylıktır, süre dolunca kullanıcı kendiliğinden Free'ye döner.
 TEST_SUBSCRIPTION_DAYS = 30
 
 
@@ -102,13 +87,7 @@ def _active_subscriptions(db: Session, user: User, now: datetime) -> list[UserSu
 
 
 def switch_plan(db: Session, user: User, plan_name: str) -> None:
-    """DENEME İÇİN ödeme almadan planı değiştirir (bkz. settings.plan_switch_enabled).
-
-    - Free: kullanıcının geçerli abonelikleri iptal edilir ("cancelled"); abonelik kalmayınca Free geçerlidir.
-    - Başka plan (Plus): geçerli abonelikler iptal edilir ve bu plana [TEST_SUBSCRIPTION_DAYS] günlük yeni bir abonelik
-      açılır. Zaten o plandaysa bir şey değişmez. Plan tabloda yoksa LookupError.
-    Ödeme kaydı (payments) açılmaz: ortada gerçek bir ödeme yok.
-    """
+    """Deneme için ödemesiz plan değiştirme."""
     now = datetime.now(timezone.utc)
     active = _active_subscriptions(db, user, now)
     if plan_name == FREE_PLAN_NAME:

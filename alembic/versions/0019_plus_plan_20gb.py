@@ -1,7 +1,4 @@
-"""Plus planının toplam depolama sınırı 20 GB olur (önceden 100 GB)
-
-Yalnızca subscription_plans tablosundaki Plus satırının storage_limit değeri değişir; tablo ve sütunlar aynı kalır.
-Dosya başına sınır (Plus için 2 GB) veritabanında değil, app/plans.py içindeki MAX_FILE_SIZE_BY_PLAN'dadır.
+"""Plus planının depolama sınırı 20 GB olur
 
 Revision ID: 0019
 Revises: 0018

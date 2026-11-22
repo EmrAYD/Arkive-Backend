@@ -1,11 +1,4 @@
-"""Dosya adı çakışmalarının otomatik çözümü.
-
-Aynı klasörde (ya da klasörsüz üst seviyede) aynı adlı iki dosya bulunamaz; çakışma olduğunda hata
-verilmez, adı otomatik değiştirilir:
-  - yükleme / yeniden adlandırma / taşıma:  "rapor.pdf" -> "rapor (1).pdf" -> "rapor (2).pdf" ...
-  - çöpten geri yükleme:                    "rapor.pdf" -> "rapor (geri yüklendi).pdf" -> "rapor (geri yüklendi 2).pdf" ...
-Sıra numarası uzantıdan ÖNCE gelir. Karşılaştırma büyük/küçük harfe duyarsızdır (klasörlerdeki gibi).
-"""
+"""Dosya adı çakışmalarını çözer: aynı yerde aynı ad varsa ada sayı eklenir."""
 import re
 import uuid
 
@@ -15,12 +8,12 @@ from sqlalchemy.orm import Session
 from app import i18n
 from app.models import File
 
-_MAX_LEN = 255  # files.name sütununun uzunluğu
-_NUMBERED = re.compile(r"^(.*) \((\d+)\)$")  # "rapor (3)" -> ("rapor", 3)
+_MAX_LEN = 255
+_NUMBERED = re.compile(r"^(.*) \((\d+)\)$")
 
 
 def split_extension(name: str) -> tuple[str, str]:
-    """"rapor.pdf" -> ("rapor", ".pdf"); ".gitignore" ve "uzantisiz" -> (ad, "")."""
+    """"rapor.pdf" adını ("rapor", ".pdf") olarak ayırır."""
     dot = name.rfind(".")
     if dot <= 0:
         return name, ""
@@ -28,7 +21,7 @@ def split_extension(name: str) -> tuple[str, str]:
 
 
 def _compose(stem: str, suffix: str, ext: str) -> str:
-    """Soneki ve uzantıyı koruyarak toplam uzunluğu sınırın altında tutar (gerekirse gövdeyi kısaltır)."""
+    """Eki ve uzantıyı koruyarak adı uzunluk sınırına sığdırır."""
     room = _MAX_LEN - len(suffix) - len(ext)
     return stem[: max(room, 1)] + suffix + ext
 
@@ -36,11 +29,7 @@ def _compose(stem: str, suffix: str, ext: str) -> str:
 def _taken_names(
     db: Session, user_id: uuid.UUID, folder_id: uuid.UUID | None, exclude_id: uuid.UUID | None
 ) -> set[str]:
-    """Hedef konumda kullanılan (küçük harfli) dosya adları.
-
-    Çöpteki dosyalar ve başarısız yüklemeler sayılmaz; yükleme sürmekte olanlar sayılır ki aynı anda
-    yüklenen iki aynı adlı dosya da farklı adlar alsın.
-    """
+    """Hedefte kullanılan dosya adları; çöptekiler ve başarısız yüklemeler sayılmaz."""
     query = select(func.lower(File.name)).where(
         File.user_id == user_id,
         File.deleted_at.is_(None),
@@ -60,18 +49,13 @@ def unique_file_name(
     exclude_id: uuid.UUID | None = None,
     restored: bool = False,
 ) -> str:
-    """Hedefte çakışmayan bir ad döner; çakışma yoksa adı olduğu gibi bırakır.
-
-    exclude_id: yeniden adlandırılan/taşınan dosyanın kendisi (kendisiyle çakışmasın).
-    restored:   True ise sayı yerine "(geri yüklendi)" soneki kullanılır (çöpten geri yükleme).
-    """
+    """Hedefte çakışmayan bir ad döner. [restored] True ise sayı yerine "(geri yüklendi)" eklenir."""
     taken = _taken_names(db, user_id, folder_id, exclude_id)
     if name.lower() not in taken:
         return name
 
     stem, ext = split_extension(name)
     if not restored:
-        # "rapor (1).pdf" zaten varsa yeni ad "rapor (1) (1)" değil "rapor (2)" olur.
         match = _NUMBERED.match(stem)
         if match:
             stem = match.group(1)
@@ -79,7 +63,7 @@ def unique_file_name(
     n = 1
     while True:
         if restored:
-            suffix = i18n.restored_suffix(n)  # isteğin dilinde: " (geri yüklendi)" / " (restored)"
+            suffix = i18n.restored_suffix(n)
         else:
             suffix = f" ({n})"
         candidate = _compose(stem, suffix, ext)

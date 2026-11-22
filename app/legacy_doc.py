@@ -1,15 +1,4 @@
-"""Eski Word belgesi (.doc, Word 97-2003 ikili biçimi) okuma: parola durumu ve düz metin.
-
-Biçim [MS-DOC] belirtimindedir. Belgenin metni "WordDocument" akışındadır; hangi baytın hangi karakter olduğunu
-"Table" akışındaki parça tablosu (CLX / piece table) söyler. Burada yalnızca ana metin okunur (üst/alt bilgi, dipnot ve
-metin kutuları dahil değildir) ve biçim yok sayılır; özetleme için düz metin yeter.
-
-Parolalı belgeler ([decrypt]): Word'ün "parola ile aç" ayarının .doc'a yazdığı iki yöntem çözülür, ikisi de [MS-OFFCRYPTO]
-belirtimindedir: RC4 (Office 97/2000 uyumlu, MD5, 40 bit) ve RC4 CryptoAPI (SHA-1, 40-128 bit). XOR gizleme ve Word 6/95
-çözülemez. Her şey bellekte yapılır: ne parola ne çözülmüş içerik diske yazılır ve çözülmüş belge yeni bir OLE dosyası olarak
-YENİDEN YAZILMAZ (bozuk bir dosyanın yazıcı kütüphanede çok uzun döngü / bellek patlaması başlatmasına yol açmasın diye);
-yalnızca metnin okunduğu iki akış tutulur ([DecryptedDoc]).
-"""
+"""Eski Word (.doc) dosyalarından parola durumu ve düz metin okuma."""
 import hashlib
 import io
 import re
@@ -17,29 +6,25 @@ import struct
 
 OLE_MAGIC = bytes.fromhex("D0CF11E0A1B11AE1")
 
-# Karakter başına Word'ün kullandığı denetim karakterleri
 _FIELD_BEGIN, _FIELD_SEP, _FIELD_END = "\x13", "\x14", "\x15"
 _CELL_END = "\x07"
 
-# Parça tablosundaki sıkıştırılmış (8 bit) metin windows-1252'dir.
 _CP = "cp1252"
 
-# Okunacak akışların ve metnin üst sınırları (bozuk dosyaya karşı)
 _MAX_STREAM = 64 * 1024 * 1024
 _MAX_CHARS = 20_000_000
 
 
 class LegacyDocError(Exception):
-    """Dosya okunamadı (bozuk ya da .doc değil)."""
+    """Dosya okunamadı."""
 
 
 class WrongPassword(Exception):
-    """Verilen parola yanlış."""
+    """Parola yanlış."""
 
 
 class DecryptedDoc(bytes):
-    """Parolası çözülmüş eski .doc. Gerçek bir dosya DEĞİLDİR (içeriği boştur): metnin okunduğu çözülmüş WordDocument ve
-    Table akışlarını, [summarize.unlock] ile [summarize.extract] arasında bellekte taşır; hiçbir yere yazılmaz."""
+    """Parolası çözülmüş .doc; çözülmüş akışları yalnızca bellekte taşır."""
 
     word_document: bytes
     table: bytes
@@ -66,8 +51,7 @@ def _word_stream(ole) -> bytes:
 
 
 def encryption(data: bytes) -> str | None:
-    """Parolalı mı? None: şifresiz. "rc4": [decrypt]'in çözebildiği yöntemler (RC4 ve RC4 CryptoAPI; yöntemin ayrıntısı
-    başlıkta olduğundan desteklenmeyen başlıklar [decrypt]'te anlaşılır). "unsupported": XOR gizleme ya da Word 6/95."""
+    """Parolalı mı: None şifresiz, "rc4" çözülebilir, "unsupported" desteklenmiyor."""
     import olefile
 
     try:
@@ -89,7 +73,7 @@ def encryption(data: bytes) -> str | None:
 
 
 def is_word_document(data: bytes) -> bool:
-    """OLE kapsayıcıda "WordDocument" akışı var mı (eski .doc; şifreli .docx'te "EncryptedPackage" vardır)?"""
+    """OLE dosyasında WordDocument akışı var mı."""
     import olefile
 
     try:
@@ -103,8 +87,7 @@ def is_word_document(data: bytes) -> bool:
 
 
 def extract_text(data: bytes) -> str:
-    """Şifresiz .doc'un ana metni (paragraf başına bir satır; tablo satırları " | " ile). [DecryptedDoc] da kabul edilir.
-    Okunamazsa [LegacyDocError]."""
+    """Şifresiz .doc'un metni; her paragraf bir satır."""
     import olefile
 
     try:
@@ -136,7 +119,7 @@ def _stream(ole, name: str) -> bytes:
 
 def _text(wd: bytes, table: bytes) -> str:
     n_fib = _u16(wd, 2)
-    if n_fib < 0xC1:  # Word 6/95: metin tek parça, windows-1252
+    if n_fib < 0xC1:
         fc_min, fc_mac = _u32(wd, 0x18), _u32(wd, 0x1C)
         if not 0 < fc_min <= fc_mac <= len(wd):
             raise LegacyDocError("Word 6 metni bulunamadı")
@@ -175,13 +158,13 @@ def _text(wd: bytes, table: bytes) -> str:
 
 
 def _pieces(clx: bytes) -> list[tuple[int, int, int, bool]]:
-    """CLX → [(cp başı, cp sonu, bayt konumu, sıkıştırılmış mı)]."""
+    """Parça tablosunu okur."""
     pos = 0
     while pos < len(clx):
         kind = clx[pos]
-        if kind == 1:  # Prc: atla
+        if kind == 1:
             pos += 3 + _u16(clx, pos + 1)
-        elif kind == 2:  # Pcdt
+        elif kind == 2:
             size = _u32(clx, pos + 1)
             plc = clx[pos + 5 : pos + 5 + size]
             n = (size - 4) // 12
@@ -204,10 +187,9 @@ def _pieces(clx: bytes) -> list[tuple[int, int, int, bool]]:
 
 
 def _clean(raw: str) -> str:
-    """Word'ün denetim karakterlerini düz metne çevirir: alan kodları atılır (yalnızca sonuçları kalır), paragraf ve
-    hücre sonları satır/ayraç olur, resim ve not işaretleri atılır."""
+    """Word'ün denetim karakterlerini düz metne çevirir."""
     out: list[str] = []
-    fields: list[bool] = []  # her açık alan için: şu an komut bölümünde mi (metin atlanır)
+    fields: list[bool] = []
     for ch in raw:
         if ch == _FIELD_BEGIN:
             fields.append(True)
@@ -241,8 +223,6 @@ def _clean(raw: str) -> str:
         else:
             out.append(ch)
     text = "".join(out)
-    # Tablo: her hücre "\x07" ile biter, satırın sonunda bir de satır sonu işareti ("\x07") olur; yani satır sonu
-    # ardışık iki "\x07"dir (boş hücreler fazladan "\x07" ekler). Satırlar " | " ile ayrılmış hücrelerden oluşur.
     def row_marks(m: re.Match) -> str:
         k = len(m.group())
         return "\x00C" * (k - 2) + "\x00R\n" if k >= 2 else "\x00C"
@@ -257,16 +237,14 @@ def _clean(raw: str) -> str:
     return "\n".join(lines)
 
 
-# --- Parola çözme -----------------------------------------------------------------------------------------
-
-_PLAIN_FIB_BYTES = 68  # FIB'in şifrelenmeyen ilk bölümü
-_BLOCK = 512  # her 512 baytlık blok kendi anahtarıyla RC4'lenir; blok numarası akışın başından sayılır
+_PLAIN_FIB_BYTES = 68
+_BLOCK = 512
 
 
 def _rc4(key: bytes, data: bytes) -> bytes:
     try:
         from cryptography.hazmat.decrepit.ciphers.algorithms import ARC4
-    except ImportError:  # eski cryptography
+    except ImportError:
         from cryptography.hazmat.primitives.ciphers.algorithms import ARC4
     from cryptography.hazmat.primitives.ciphers import Cipher
 
@@ -274,7 +252,7 @@ def _rc4(key: bytes, data: bytes) -> bytes:
 
 
 class _Scheme:
-    """Bir şifreleme yöntemi: anahtar türetme ve parola doğrulama."""
+    """Bir şifreleme yöntemi."""
 
     def __init__(self, salt: bytes, enc_verifier: bytes, enc_hash: bytes) -> None:
         self.salt, self.enc_verifier, self.enc_hash = salt, enc_verifier, enc_hash
@@ -286,13 +264,13 @@ class _Scheme:
         raise NotImplementedError
 
     def verify(self, password: bytes) -> bool:
-        plain = _rc4(self.key(password, 0), self.enc_verifier + self.enc_hash)  # doğrulayıcı ve özeti tek RC4 akışındadır
+        plain = _rc4(self.key(password, 0), self.enc_verifier + self.enc_hash)
         verifier, digest = plain[: len(self.enc_verifier)], plain[len(self.enc_verifier) :]
         return self.digest(verifier) == digest
 
 
 class _Rc4Scheme(_Scheme):
-    """Office 97/2000 uyumlu RC4: MD5 tabanlı, anahtar 16 bayt."""
+    """Office 97/2000 RC4 (MD5)."""
 
     def key(self, password: bytes, block: int) -> bytes:
         h0 = hashlib.md5(password).digest()[:5]
@@ -304,7 +282,7 @@ class _Rc4Scheme(_Scheme):
 
 
 class _CryptoApiScheme(_Scheme):
-    """RC4 CryptoAPI: SHA-1 tabanlı; 40 bitlik anahtar 128 bite sıfırla tamamlanır."""
+    """RC4 CryptoAPI (SHA-1)."""
 
     def __init__(self, salt: bytes, key_bits: int, enc_verifier: bytes, enc_hash: bytes) -> None:
         super().__init__(salt, enc_verifier, enc_hash)
@@ -320,17 +298,17 @@ class _CryptoApiScheme(_Scheme):
 
 
 def _parse_scheme(table: bytes, header_size: int) -> _Scheme:
-    """Table akışının başındaki şifreleme başlığı. Desteklenmeyen/bozuk başlıkta [LegacyDocError]."""
+    """Table akışının başındaki şifreleme başlığını okur."""
     corrupt = LegacyDocError("şifreleme başlığı bozuk")
     unsupported = LegacyDocError("desteklenmeyen şifreleme yöntemi")
     if not 4 <= header_size <= len(table):
         raise corrupt
     major, minor = _u16(table, 0), _u16(table, 2)
-    if (major, minor) == (1, 1):  # RC4: sürüm(4) + tuz(16) + şifreli doğrulayıcı(16) + şifreli özet(16)
+    if (major, minor) == (1, 1):
         if header_size < 52:
             raise corrupt
         return _Rc4Scheme(table[4:20], table[20:36], table[36:52])
-    if major in (2, 3, 4) and minor == 2:  # RC4 CryptoAPI
+    if major in (2, 3, 4) and minor == 2:
         limit = min(header_size, len(table))
         if limit < 12 + 32:
             raise corrupt
@@ -338,12 +316,11 @@ def _parse_scheme(table: bytes, header_size: int) -> _Scheme:
         if info_size < 32 or 12 + info_size > limit:
             raise corrupt
         alg_id, key_bits = _u32(table, 12 + 8), _u32(table, 12 + 16) or 40
-        # bayrak 0x04: CryptoAPI (şart), 0x20: AES. Yalnızca RC4 (algId 0 ya da 0x6801) desteklenir.
         if not flags & 0x04 or flags & 0x20 or alg_id not in (0, 0x6801):
             raise unsupported
         if key_bits not in (40, 56, 64, 80, 128):
             raise corrupt
-        v = 12 + info_size  # doğrulayıcı
+        v = 12 + info_size
         if v + 60 > limit or _u32(table, v) != 16 or _u32(table, v + 36) != 20:
             raise corrupt
         return _CryptoApiScheme(table[v + 4 : v + 20], key_bits, table[v + 20 : v + 36], table[v + 40 : v + 60])
@@ -351,11 +328,10 @@ def _parse_scheme(table: bytes, header_size: int) -> _Scheme:
 
 
 def _crypt(scheme: _Scheme, password: bytes, data: bytes, start: int) -> bytes:
-    """[data]'nın [start] baytından sonrasını çözer; önceki baytlar (şifrelenmemiş başlık) aynen kalır."""
+    """Veriyi [start] baytından sonra çözer."""
     out = bytearray(data)
     for block in range(start // _BLOCK, (len(data) + _BLOCK - 1) // _BLOCK):
         lo, hi = block * _BLOCK, min(len(data), (block + 1) * _BLOCK)
-        # anahtar akışı bloğun başından ilerler; açık kalan baytlar için de tüketilir
         clear = _rc4(scheme.key(password, block), data[lo:hi])
         begin = max(lo, start)
         out[begin:hi] = clear[begin - lo :]
@@ -363,8 +339,7 @@ def _crypt(scheme: _Scheme, password: bytes, data: bytes, start: int) -> bytes:
 
 
 def decrypt(data: bytes, password: str) -> DecryptedDoc:
-    """Parolalı .doc'un şifresini çözer. Parola yanlışsa [WrongPassword], yöntem desteklenmiyorsa ya da dosya bozuksa
-    [LegacyDocError]. Çözülmüş içerik yalnızca bellekte, [DecryptedDoc] içinde tutulur."""
+    """Parolalı .doc'u çözer. Parola yanlışsa WrongPassword atar."""
     import olefile
 
     try:
@@ -395,7 +370,7 @@ def decrypt(data: bytes, password: str) -> DecryptedDoc:
 
 
 def _clear_word_document(wd: bytes, scheme: _Scheme, pw: bytes) -> bytes:
-    """Çözülmüş WordDocument akışı; şifreli/gizli bayrakları ve başlık boyutu temizlenir (normal bir belge gibi okunur)."""
+    """Çözülmüş WordDocument akışındaki şifreleme bayraklarını temizler."""
     clear = bytearray(_crypt(scheme, pw, wd, _PLAIN_FIB_BYTES))
     flags = _u16(clear, 0x0A) & ~0x0100 & ~0x8000
     struct.pack_into("<H", clear, 0x0A, flags)

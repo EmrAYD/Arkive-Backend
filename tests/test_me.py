@@ -47,7 +47,6 @@ def test_email_updates_but_missing_claim_does_not_erase(client, login_as):
     login_as(uid="uid-1", email="ali.yeni@example.com")
     assert client.get("/me").json()["email"] == "ali.yeni@example.com"
 
-    # Token'da e-posta olmayabilir: eski e-posta silinmemeli.
     login_as(uid="uid-1")
     assert client.get("/me").json()["email"] == "ali.yeni@example.com"
 
@@ -67,9 +66,6 @@ def test_user_without_email(client, login_as):
     login_as(uid="uid-3")
     body = client.get("/me").json()
     assert body["email"] is None
-
-
-# --- Plan ve depolama sınırı -------------------------------------------------
 
 
 def _add_plan(session_factory, name, limit):
@@ -130,9 +126,6 @@ def test_me_ignores_expired_and_cancelled_subscriptions(client, login_as, sessio
     assert client.get("/me").json()["plan_name"] == "Free"
 
 
-# --- Deneme için plan değiştirme (POST /me/plan) -------------------------------------------------
-
-
 def test_switch_to_plus_and_back_to_free(client, login_as, session_factory):
     _add_plan(session_factory, "Free", 100 * 1024**2)
     _add_plan(session_factory, "Plus", 20 * 1024**3)
@@ -160,7 +153,7 @@ def test_switching_to_plus_twice_keeps_a_single_active_subscription(client, logi
         subs = db.query(UserSubscription).all()
         assert sorted(s.status for s in subs) == ["active", "cancelled"]
         active = next(s for s in subs if s.status == "active")
-        assert active.end_date is not None  # deneme aboneliği süreli (30 gün)
+        assert active.end_date is not None
 
 
 def test_plan_switch_is_per_user(client, login_as, session_factory):
@@ -175,7 +168,7 @@ def test_plan_switch_errors(client, login_as, monkeypatch):
     from app.config import settings
 
     login_as(uid="p1")
-    assert client.post("/me/plan", json={"plan": "Plus"}).status_code == 404  # Plus satırı yok
+    assert client.post("/me/plan", json={"plan": "Plus"}).status_code == 404
     assert client.post("/me/plan", json={"plan": "Gold"}).status_code == 422
     monkeypatch.setattr(settings, "plan_switch_enabled", False)
     assert client.post("/me/plan", json={"plan": "Free"}).status_code == 403

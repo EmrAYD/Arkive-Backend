@@ -1,15 +1,4 @@
-"""ai_results.result (JSON) yerine ai_results.model: kayıtta yalnızca özeti üreten model tutulur
-
-Eskiden `result` JSON'unda özetin metni, kaynağı (local/cloud), modeli ve kısaltılıp kısaltılmadığı dururdu. Artık:
-- özetin metni yalnızca sonuç dosyasındadır (result_file_id, "<ad> - özet.pdf"); gerektiğinde oradan okunur,
-- kaynak modelin adından çıkar (telefonda üretilenlerin adı "(telefonda)" ile biter),
-- "kısaltıldı" bilgisi özetin sonundaki nottan çıkar.
-Yükseltmede eski kayıtların model adı JSON'dan taşınır (telefonda üretilenlere "(telefonda)" eki eklenir). Sonuç
-dosyası hiç yazılamamış eski "done" kayıtların (depolama hatası) metni başka hiçbir yerde olmadığından bu kayıtlar
-"failed" yapılır: dosya yeniden özetlenebilir.
-
-Geri alınırsa `result` sütunu yeniden eklenir ve model ile kaynak geri yazılır; özetin metni ise veritabanına geri
-gelmez (boş kalır), çünkü metin artık yalnızca sonuç dosyasındadır.
+"""ai_results.result yerine ai_results.model
 
 Revision ID: 0021
 Revises: 0020
@@ -53,7 +42,7 @@ def upgrade() -> None:
         if row["status"] == "done" and row["result_file_id"] is None:
             values["status"] = "failed"
         if values.get("status", row["status"]) != "done":
-            values["model"] = None  # model yalnızca tamamlanmış özette yazılıdır
+            values["model"] = None
         bind.execute(sa.update(_ai).where(_ai.c.id == row["id"]).values(**values))
     with op.batch_alter_table("ai_results") as batch:
         batch.drop_column("result")
@@ -65,7 +54,7 @@ def downgrade() -> None:
     bind = op.get_bind()
     for row in bind.execute(sa.select(_ai.c.id, _ai.c.model, _ai.c.status)).mappings().all():
         if row["status"] == "pending" or row["status"] == "processing":
-            continue  # eskiden de boştu
+            continue
         if row["status"] == "failed":
             result = {"kind": "summary", "error": "Özet oluşturulamadı."}
             bind.execute(sa.update(_ai).where(_ai.c.id == row["id"]).values(result=result))

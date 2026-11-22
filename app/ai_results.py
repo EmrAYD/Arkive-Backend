@@ -1,9 +1,5 @@
-"""Yapay zeka özetlerinin kaydı: ER diyagramındaki AI-Results tablosu.
-
-Her satır bir dosyanın özetidir: kaynak dosya (file_id), durum, özetin metni (result: belgenin ne olduğunu ve neleri
-içerdiğini anlatan tek paragraf), tarih ve kaynağın içerik özeti (content_hash). Aynı kullanıcının aynı içerikli
-dosyaları tek özeti paylaşır; böylece yeniden yüklenen aynı dosya tekrar özetlenmez. "AI Sonuçlarım" sayfası bu
-satırların listesidir ([list_summaries]); ayrı bir dosya oluşturulmaz.
+"""Yapay zeka özetlerinin kaydı (ai_results tablosu). Özet dosyaya değil içeriğe bağlıdır; aynı içerikli dosyalar tek özeti
+paylaşır.
 """
 import uuid
 from dataclasses import dataclass
@@ -17,8 +13,7 @@ from app.models import AIResult, File, User
 
 
 def begin(db: Session, source: File) -> AIResult:
-    """Bulutta özetleme başlarken `processing` kaydı açar. Aynı dosyanın yarım kalmış (processing/failed) kaydı varsa
-    yenisi açılmaz, o yeniden kullanılır; böylece başarısız denemeler kayıt yığmaz."""
+    """Bulut özeti başlarken "processing" kaydı açar; yarım kalmış kayıt varsa onu kullanır."""
     row = db.scalar(
         select(AIResult)
         .where(AIResult.file_id == source.id, AIResult.status.in_(("processing", "failed")))
@@ -40,9 +35,7 @@ def fail(db: Session, row: AIResult) -> None:
 
 
 def fail_unfinished(db: Session) -> int:
-    """Sunucu açılırken: önceki süreçte yarım kalan ("processing") özetleri "başarısız" yapar. Özetleme işleri bellekte
-    tutulduğu için ([app.summary_jobs]) süreç yeniden başlayınca bunları bitirecek iş kalmamıştır; dosyalar yeniden
-    özetlenebilir. Kaç kayıt değiştiğini döndürür."""
+    """Sunucu açılırken yarım kalmış özetleri "başarısız" yapar ve kaç kayıt değiştiğini döner."""
     changed = db.execute(
         update(AIResult).where(AIResult.status == "processing").values(status="failed")
     ).rowcount
@@ -51,20 +44,20 @@ def fail_unfinished(db: Session) -> int:
 
 
 def finish(db: Session, source: File, text: str, row: AIResult | None = None) -> AIResult:
-    """Üretilen özeti `ai_results` satırına `done` olarak yazar ([row] yoksa yeni satır açılır)."""
+    """Özeti "done" olarak kaydeder."""
     if row is None:
         row = AIResult(file_id=source.id)
         db.add(row)
     row.status = "done"
     row.result = text
     row.content_hash = source.content_hash
-    row.date = datetime.now(timezone.utc)  # özetin tamamlandığı an (liste en yeniden eskiye sıralanır)
+    row.date = datetime.now(timezone.utc)
     db.commit()
     return row
 
 
 def _owned(user: User):
-    """Kullanıcının tamamlanmış özetleri (sahibi: kaynak dosyanın sahibi)."""
+    """Kullanıcının tamamlanmış özetleri."""
     owner = aliased(File)
     return (
         select(AIResult)
@@ -74,12 +67,12 @@ def _owned(user: User):
 
 
 def count_summaries(db: Session, user: User) -> int:
-    """Kullanıcının tamamlanmış özet sayısı (plan sınırı için; bkz. app.plans.SUMMARY_LIMIT_BY_PLAN)."""
+    """Kullanıcının tamamlanmış özet sayısı."""
     return db.scalar(select(func.count()).select_from(_owned(user).subquery())) or 0
 
 
 def find_summary(db: Session, user: User, content_hash: str | None) -> AIResult | None:
-    """Kullanıcının bu içeriğe sahip bir dosyası için tamamlanmış özet (varsa en eskisi)."""
+    """Bu içerik için tamamlanmış özet; yoksa None."""
     if not content_hash:
         return None
     return db.scalar(
@@ -88,7 +81,7 @@ def find_summary(db: Session, user: User, content_hash: str | None) -> AIResult 
 
 
 def delete_summary(db: Session, user: User, content_hash: str | None) -> bool:
-    """Bu içeriğin özetini (ve yarım kalmış denemelerini) siler; dosya yeniden özetlenebilir. Silindiyse True."""
+    """Bu içeriğin özetini siler. Silindiyse True."""
     if not content_hash:
         return False
     owner = aliased(File)
@@ -107,24 +100,22 @@ def delete_summary(db: Session, user: User, content_hash: str | None) -> bool:
 
 
 def is_truncated(text: str | None) -> bool:
-    """Özet, dosyanın yalnızca ilk bölümünden mi çıkarıldı (özetin sonundaki nottan anlaşılır)."""
+    """Özet dosyanın yalnızca ilk bölümünden mi çıkarıldı."""
     return bool(text) and any(note.strip() in text for note in summarize.truncated_notes())
 
 
 @dataclass
 class SummaryItem:
-    """AI Sonuçlarım sayfasındaki bir özet: özet kaydı ve listede adıyla gösterilen kaynak dosya."""
+    """AI Sonuçlarım'daki bir özet ve kaynak dosyası."""
 
     row: AIResult
     file: File
 
 
 def list_summaries(db: Session, user: User) -> list[SummaryItem]:
-    """AI Sonuçlarım sayfası: kullanıcının tamamlanmış özetleri, en yenisi önce.
-
-    Her özet, çöpte olmayan bir kaynak dosyasıyla gösterilir: özetin kendi dosyası çöpteyse aynı içerikli başka bir dosya
-    kullanılır. Hiçbiri yoksa (dosya çöpteyse) özet listede görünmez; dosya geri yüklenince yine görünür. Kalıcı
-    silinince özet de silinir."""
+    """Kullanıcının özetleri, en yenisi önce. Kaynak dosyası çöpteyse aynı içerikli başka bir dosya kullanılır; yoksa özet
+    listede görünmez.
+    """
     rows = list(db.scalars(_owned(user).order_by(AIResult.date.desc(), AIResult.id)))
     if not rows:
         return []
@@ -155,10 +146,8 @@ def list_summaries(db: Session, user: User) -> list[SummaryItem]:
 
 
 def settle_deleted_sources(db: Session, user: User, doomed: set[uuid.UUID]) -> None:
-    """Kalıcı silinecek dosyaların özet kayıtlarını düzenler (dosyalar silinmeden hemen önce çağrılır).
-
-    Tamamlanmış özetin kaynağı silinirken aynı içerikli, silinmeyecek başka bir dosya varsa kayıt ona devredilir: özet o
-    dosyada yaşamaya devam eder. Yoksa kayıt kaynakla birlikte silinir (FK CASCADE); yarım kalmış denemeler de öyle."""
+    """Kalıcı silinecek dosyaların özetlerini düzenler. Aynı içerikli başka dosya varsa özet ona geçer, yoksa silinir.
+    """
     if not doomed:
         return
     rows = list(

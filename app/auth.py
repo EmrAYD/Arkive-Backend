@@ -17,8 +17,6 @@ from app.models import User
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
-# Google'ın imza sertifikaları HTTP cache başlıklarına uyularak önbelleğe alınır;
-# aksi halde her istekte yeniden indirilirdi.
 _google_request = google_requests.Request(
     session=cachecontrol.CacheControl(requests.Session())
 )
@@ -27,15 +25,7 @@ _CLOCK_SKEW_SECONDS = 10
 
 
 def verify_firebase_id_token(token: str) -> dict:
-    """Firebase ID token'ını doğrular ve {"uid", "email"} döner.
-
-    Firebase'in "üçüncü taraf JWT kütüphanesiyle doğrulama" kurallarını uygular:
-    imza (Google sertifikaları), exp/iat, aud == proje kimliği, iss, sub, auth_time.
-    Servis hesabı anahtarı gerekmez, yalnızca proje kimliği yeterlidir.
-
-    Geçersiz token için ValueError / GoogleAuthError, sertifikalara ulaşılamazsa
-    TransportError fırlatır.
-    """
+    """Firebase ID token'ını doğrular ve uid ile e-postayı döner. Servis hesabı anahtarı gerekmez."""
     project_id = settings.firebase_project_id
 
     payload = google_id_token.verify_firebase_token(
@@ -73,23 +63,17 @@ def _unauthorized(detail: str) -> HTTPException:
 def get_token_claims(
     creds: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
 ) -> dict:
-    """Authorization: Bearer <Firebase ID token> başlığını doğrular, claim'leri döner.
-
-    Testlerde bu bağımlılık override edilebilir.
-    """
+    """Authorization başlığındaki token'ı doğrular. Testlerde değiştirilebilir."""
     if creds is None:
         raise _unauthorized("Kimlik doğrulama gerekli")
     try:
         return verify_firebase_id_token(creds.credentials)
     except google.auth.exceptions.TransportError:
-        # Google'ın imza sertifikaları alınamadı: istemcinin hatası değil.
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Kimlik doğrulama servisine şu anda ulaşılamıyor",
         )
     except (google.auth.exceptions.GoogleAuthError, ValueError):
-        # Süresi dolmuş, imzası/audience'ı/yayıncısı hatalı ya da bozuk token.
-        # Android tarafı süresi dolan token'ı kendisi yeniler; ayrım yapmaya gerek yok.
         raise _unauthorized("Geçersiz veya süresi dolmuş token")
 
 
@@ -97,7 +81,7 @@ def get_current_user(
     claims: dict = Depends(get_token_claims),
     db: Session = Depends(get_db),
 ) -> User:
-    """Token'daki Firebase kullanıcısının kaydını döner; ilk girişte oluşturur (upsert)."""
+    """Token'daki kullanıcının kaydını döner; ilk girişte oluşturur."""
     uid = claims["uid"]
     email = claims.get("email") or None
 
@@ -109,14 +93,12 @@ def get_current_user(
         try:
             db.commit()
         except IntegrityError:
-            # Aynı kullanıcının eş zamanlı iki isteği aynı anda kayıt açmaya çalıştı.
             db.rollback()
             user = db.scalar(select(User).where(User.firebase_uid == uid))
             if user is None:
                 raise
         return user
 
-    # Mevcut kullanıcı: token'da değer varsa güncelle, yoksa eskisini silme.
     if email and user.email != email:
         user.email = email
         db.commit()

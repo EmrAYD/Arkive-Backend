@@ -1,4 +1,4 @@
-"""folders.emoji: klasör simgesinin ortasında gösterilen isteğe bağlı emoji
+"""folders.emoji: klasör simgesindeki emoji
 
 Revision ID: 0012
 Revises: 0011

@@ -29,8 +29,6 @@ def upgrade() -> None:
         sa.CheckConstraint("price >= 0", name="ck_subscription_plans_price"),
         sa.CheckConstraint("storage_limit > 0", name="ck_subscription_plans_storage_limit"),
     )
-    # Başlangıç planları. Dosya başına sınır (Free için 10 MB) veritabanında değil,
-    # yükleme kodunda kontrol edilir.
     op.bulk_insert(
         plans,
         [

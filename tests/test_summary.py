@@ -15,8 +15,7 @@ SUMMARY = "Bu belge kısa bir toplantı notudur."
 
 
 def _make_pdf_with_text(text: str) -> bytes:
-    """İçinde gerçek metin olan en küçük PDF (tek sayfa, Helvetica). Metin sayfaya sığsın diye en çok 70 karakterlik
-    satırlara bölünür: PyMuPDF yalnızca sayfanın içinde kalan metni okur (sayfa dışına taşan yazı görünmez)."""
+    """İçinde gerçek metin olan en küçük PDF; satırlar sayfaya sığsın diye bölünür."""
     lines: list[str] = []
     for word in text.split(" "):
         if lines and len(lines[-1]) + 1 + len(word) <= 70:
@@ -64,8 +63,7 @@ def _docx(text: str) -> bytes:
 
 @pytest.fixture(autouse=True)
 def _plus_plan(monkeypatch):
-    """Bu dosyadaki testler özetlemenin kendisini sınar: kullanıcı Plus sayılır (bulut özeti açık, özet sınırı yok).
-    Plan sınırlarını sınayan testler [real_plans] ile gerçek plan kuralına döner."""
+    """Bu dosyadaki testlerde kullanıcı Plus sayılır; plan sınırlarını sınayanlar [real_plans] kullanır."""
     from app.routers import files as files_router
 
     monkeypatch.setattr(files_router, "current_plan", lambda db, user: ("Plus", 20 * 1024**3))
@@ -73,7 +71,7 @@ def _plus_plan(monkeypatch):
 
 @pytest.fixture()
 def real_plans(monkeypatch):
-    """Kullanıcının gerçek planı (plan satırı/aboneliği yoksa Free) kullanılır."""
+    """Kullanıcının gerçek planı kullanılır."""
     from app import plans
     from app.routers import files as files_router
 
@@ -82,10 +80,10 @@ def real_plans(monkeypatch):
 
 @pytest.fixture()
 def llm(monkeypatch):
-    """LLM yapılandırılmış ve çağrıları kaydedilen sahte sohbet."""
+    """Çağrıları kaydeden sahte LLM."""
     monkeypatch.setattr(settings, "llm_base_url", "http://llm.test/v1")
     monkeypatch.setattr(settings, "llm_model", "test-model")
-    monkeypatch.setattr(settings, "summary_file_kinds", "text,pdf,docx")  # varsayılan yalnızca "text"; testler hepsini açar
+    monkeypatch.setattr(settings, "summary_file_kinds", "text,pdf,docx")
     calls: list[tuple[str, str]] = []
 
     def fake_chat(system, user, max_tokens=None):
@@ -121,9 +119,9 @@ def test_summarizes_text_file(client, storage, login_as, llm):
     body = r.json()
     assert (body["summary"], body["truncated"]) == (SUMMARY, False)
     assert set(body) == {"summary", "truncated", "created_at"}
-    assert "Toplantı salı günü" in llm[0][1]  # belge LLM'e gitti
-    assert "yönergeye" in llm[0][0]            # sistem mesajı: belgedeki komutlara uyma
-    assert "tek paragrafta" in llm[0][1] and '"Bu belge"' in llm[0][1]  # tek paragraf, "Bu belge" diye başlar
+    assert "Toplantı salı günü" in llm[0][1]
+    assert "yönergeye" in llm[0][0]
+    assert "tek paragrafta" in llm[0][1] and '"Bu belge"' in llm[0][1]
 
 
 def test_summarizes_pdf_and_docx(client, storage, login_as, llm):
@@ -150,11 +148,11 @@ def test_scanned_pdf_without_text_is_422_when_model_has_no_vision(client, storag
     r = client.post(f"/files/{fid}/summary")
     assert r.status_code == 422
     assert "metin" in r.json()["detail"]
-    assert llm == []  # metin yoksa LLM çağrılmaz
+    assert llm == []
 
 
 def _image_pdf(pages: int) -> bytes:
-    """Her sayfası tek bir resimden ibaret (taranmış belge gibi) PDF."""
+    """Her sayfası tek resim olan, taranmış gibi PDF."""
     from PIL import Image
 
     imgs = [Image.new("RGB", (200, 300), (i * 40 % 255, 100, 200)) for i in range(pages)]
@@ -168,7 +166,7 @@ def test_scanned_pdf_is_sent_as_page_images_to_vision_model(client, storage, log
     fid = _ready_file(client, storage, "tarama.pdf", _image_pdf(2))
     r = client.post(f"/files/{fid}/summary")
     assert r.status_code == 200, r.text
-    assert len(llm) == 1                       # 2 sayfa tek istekte
+    assert len(llm) == 1
     content = llm[0][1]
     assert isinstance(content, list)
     images = [p for p in content if p["type"] == "image_url"]
@@ -184,25 +182,24 @@ def test_many_pages_are_batched_and_capped(client, storage, login_as, llm, monke
     fid = _ready_file(client, storage, "tarama.pdf", _image_pdf(7))
     r = client.post(f"/files/{fid}/summary")
     assert r.status_code == 200
-    assert len(llm) == 3 + 1                   # 5 sayfa => 2+2+1 grup + birleştirme
-    assert r.json()["truncated"] is True       # 7 sayfanın yalnızca 5'i okundu
+    assert len(llm) == 3 + 1
+    assert r.json()["truncated"] is True
 
 
 def test_text_pdf_with_enough_words_stays_text_only(client, storage, login_as, llm):
     login_as(uid="u1")
-    words = " ".join(["kelime"] * 60)           # tek sayfada 60 kelime: taranmış sayılmaz
+    words = " ".join(["kelime"] * 60)
     fid = _ready_file(client, storage, "metin.pdf", _make_pdf_with_text(words))
     assert client.post(f"/files/{fid}/summary").status_code == 200
-    assert isinstance(llm[0][1], str)           # görsel gönderilmedi
+    assert isinstance(llm[0][1], str)
 
 
 def test_visual_heuristics():
-    assert summarize._is_visual(words=900, pages=3, images=9) is True    # çok görsel
-    assert summarize._is_visual(words=900, pages=40, images=6) is False  # oran düşük
-    # 38 slaytlık ders sunumu: her sayfada resim var ama yazı da var. Resim yolu yalnızca ilk 12 sayfayı okurdu, bu yüzden metin yolu.
+    assert summarize._is_visual(words=900, pages=3, images=9) is True
+    assert summarize._is_visual(words=900, pages=40, images=6) is False
     assert summarize._is_visual(words=2200, pages=38, images=33) is False
-    assert summarize._is_visual(words=10, pages=38, images=33) is True   # aynı uzunlukta ama taranmış: resim yolu
-    assert summarize._is_visual(words=10, pages=5, images=0) is True     # taranmış
+    assert summarize._is_visual(words=10, pages=38, images=33) is True
+    assert summarize._is_visual(words=10, pages=5, images=0) is True
     assert summarize._is_visual(words=900, pages=3, images=2) is False
 
 
@@ -235,7 +232,7 @@ def test_llm_not_configured_is_503(client, storage, login_as, monkeypatch):
 
 def test_llm_failure_is_502(client, storage, login_as, monkeypatch):
     login_as(uid="u1")
-    monkeypatch.setattr(settings, "llm_base_url", "http://127.0.0.1:9/v1")  # kapalı port
+    monkeypatch.setattr(settings, "llm_base_url", "http://127.0.0.1:9/v1")
     monkeypatch.setattr(settings, "llm_model", "m")
     monkeypatch.setattr(settings, "llm_timeout_seconds", 2)
     fid = _ready_file(client, storage, "a.txt", b"merhaba", "text/plain")
@@ -258,13 +255,13 @@ def test_trashed_file_is_404(client, storage, login_as, llm):
 
 def test_long_text_is_summarized_in_parts_then_merged(client, storage, login_as, llm):
     login_as(uid="u1")
-    big = ("Bu cümle belgenin bir parçasıdır. " * 40 + "\n") * 40   # ~55 bin karakter => birkaç parça
+    big = ("Bu cümle belgenin bir parçasıdır. " * 40 + "\n") * 40
     fid = _ready_file(client, storage, "uzun.txt", big.encode(), "text/plain")
     r = client.post(f"/files/{fid}/summary")
     assert r.status_code == 200
     parts = summarize._chunks(summarize.extract(big.encode(), "uzun.txt", "text/plain").text)
     assert len(parts) > 1
-    assert len(llm) == len(parts) + 1                  # her parça + birleştirme
+    assert len(llm) == len(parts) + 1
     assert "BÖLÜM NOTLARI" in llm[-1][1] and "tek paragrafta" in llm[-1][1]
 
 
@@ -274,9 +271,6 @@ def test_text_beyond_limit_is_truncated_flag(client, storage, login_as, llm, mon
     fid = _ready_file(client, storage, "uzun.txt", ("kelime " * 100).encode(), "text/plain")
     r = client.post(f"/files/{fid}/summary")
     assert r.status_code == 200 and r.json()["truncated"] is True
-
-
-# --- Kayıtlı özet: has_summary, GET/PUT, tekrar özetleme yok, aynı içerik tek özeti paylaşır ------------------------
 
 
 def _file(client, fid):
@@ -322,7 +316,7 @@ def test_second_summarize_returns_stored_summary_without_calling_llm(client, sto
     second = client.post(f"/files/{fid}/summary")
     assert second.status_code == 200
     assert second.json()["summary"] == first["summary"]
-    assert len(llm) == calls_after_first  # ikinci kez üretilmedi
+    assert len(llm) == calls_after_first
 
 
 def test_local_summary_is_saved_and_blocks_cloud_resummary(client, storage, login_as, llm):
@@ -332,10 +326,8 @@ def test_local_summary_is_saved_and_blocks_cloud_resummary(client, storage, logi
     assert r.status_code == 200, r.text
     assert r.json()["summary"] == "Telefonda üretildi."
     assert _file(client, fid)["has_summary"] is True
-    # Özet varken bulut isteği yeniden üretmez; telefonun özeti döner
     again = client.post(f"/files/{fid}/summary").json()
     assert again["summary"] == "Telefonda üretildi." and llm == []
-    # Özet varken ikinci PUT mevcut özeti ezmez
     r2 = client.put(f"/files/{fid}/summary", json={"summary": "Başka"})
     assert r2.json()["summary"] == "Telefonda üretildi."
 
@@ -352,13 +344,12 @@ def test_reuploaded_identical_file_is_already_summarized(client, storage, login_
     login_as(uid="u1")
     first = _ready_file(client, storage, "a.txt", b"ayni icerik", "text/plain")
     assert client.post(f"/files/{first}/summary").status_code == 200
-    # Aynı içerik, başka adla yeniden yükleniyor: yükleme biter bitmez has_summary true, özet hazır.
     second = _ready_file(client, storage, "kopya.txt", b"ayni icerik", "text/plain")
     assert _file(client, second)["has_summary"] is True
     assert client.get(f"/files/{second}/summary").json()["summary"] == SUMMARY
     calls = len(llm)
     assert client.post(f"/files/{second}/summary").status_code == 200
-    assert len(llm) == calls  # tekrar özetlenmedi
+    assert len(llm) == calls
 
 
 def test_complete_response_already_carries_has_summary(client, storage, login_as, llm):
@@ -401,13 +392,12 @@ def test_summary_moves_to_a_copy_and_goes_away_with_the_last_file(client, storag
     assert len(_ai_rows(session_factory)) == 1
     client.delete(f"/files/{a}")
     client.request("POST", "/trash/delete", json={"file_ids": [a], "folder_ids": []})
-    (row,) = _ai_rows(session_factory)          # kopya (b) hâlâ var: özet kaydı ona devredildi
+    (row,) = _ai_rows(session_factory)
     assert str(row.file_id) == b
     assert _file(client, b)["has_summary"] is True
     assert client.get(f"/files/{b}/summary").json()["summary"] == SUMMARY
     client.delete(f"/files/{b}")
     client.request("POST", "/trash/delete", json={"file_ids": [b], "folder_ids": []})
-    # Son dosya da kalıcı silinince özet de silinir (ER'deki gibi ON DELETE CASCADE).
     assert _ai_rows(session_factory) == []
     again = _ready_file(client, storage, "yeni-ad.txt", b"ayni icerik", "text/plain")
     assert _file(client, again)["has_summary"] is False
@@ -418,7 +408,6 @@ def test_summary_stays_while_its_file_is_in_the_trash(client, storage, login_as,
     a = _ready_file(client, storage, "a.txt", b"ayni icerik", "text/plain")
     client.post(f"/files/{a}/summary")
     client.delete(f"/files/{a}")
-    # Çöpteyken aynı dosya yeniden yüklenirse özet hazır gelir.
     copy = _ready_file(client, storage, "a.txt", b"ayni icerik", "text/plain")
     assert _file(client, copy)["has_summary"] is True
     calls = len(llm)
@@ -442,10 +431,6 @@ def test_truncated_note_is_stored_with_the_summary(client, storage, login_as, ll
     assert r["truncated"] is True and r["summary"].startswith(SUMMARY) and "yalnızca ilk bölümü" in r["summary"]
     got = client.get(f"/files/{fid}/summary").json()
     assert got["truncated"] is True and "yalnızca ilk bölümü" in got["summary"]
-
-
-
-# --- Özet ai_results tablosunda saklanır; AI Sonuçlarım sayfası özetlerin listesidir (dosya oluşturulmaz) -------------
 
 
 def _summaries(client):
@@ -475,7 +460,6 @@ def test_summary_is_stored_in_ai_results_and_no_file_is_created(client, storage,
     (row,) = _ai_rows(session_factory)
     assert str(row.file_id) == fid and row.status == "done" and row.result == SUMMARY
     assert row.content_hash == summarize.content_hash(b"merhaba dunya")
-    # Ne depolamaya dosya yazıldı ne kota değişti; ana sayfada yalnızca kaynak dosya var.
     assert set(storage.objects) == objects_before
     assert client.get("/me").json()["used_storage"] == used_before
     assert [f["id"] for f in _home_root_files(client)] == [fid]
@@ -494,7 +478,7 @@ def test_ai_results_page_lists_summaries_named_after_their_files(client, storage
 
     items = _summaries(client)
     assert [(i["file"]["id"], i["file"]["name"], i["summary"]) for i in items] == [
-        (b, "notlar.txt", "Bu belge ders notlarıdır."),  # en yenisi önce
+        (b, "notlar.txt", "Bu belge ders notlarıdır."),
         (a, "rapor.pdf", SUMMARY),
     ]
     assert items[0]["truncated"] is False and items[0]["file"]["has_summary"] is True
@@ -516,7 +500,7 @@ def test_summary_is_listed_under_a_copy_when_its_own_file_is_trashed(client, sto
     a = _ready_file(client, storage, "a.txt", b"ayni icerik", "text/plain")
     client.post(f"/files/{a}/summary")
     b = _ready_file(client, storage, "kopya.txt", b"ayni icerik", "text/plain")
-    assert [i["file"]["id"] for i in _summaries(client)] == [a]  # aynı içerik: tek özet
+    assert [i["file"]["id"] for i in _summaries(client)] == [a]
     client.delete(f"/files/{a}")
     assert [i["file"]["name"] for i in _summaries(client)] == ["kopya.txt"]
     assert _file(client, b)["has_summary"] is True
@@ -533,9 +517,9 @@ def test_deleting_a_summary_lets_the_file_be_summarized_again(client, storage, l
     login_as(uid="u1")
     fid = _ready_file(client, storage, "a.txt", b"merhaba dunya", "text/plain")
     copy = _ready_file(client, storage, "b.txt", b"merhaba dunya", "text/plain")
-    assert client.delete(f"/files/{fid}/summary").status_code == 404  # özet yok
+    assert client.delete(f"/files/{fid}/summary").status_code == 404
     client.post(f"/files/{fid}/summary")
-    assert client.delete(f"/files/{copy}/summary").status_code == 204  # kopyadan da silinir: aynı özet
+    assert client.delete(f"/files/{copy}/summary").status_code == 204
     assert _ai_rows(session_factory) == [] and _summaries(client) == []
     assert _file(client, fid)["has_summary"] is False
     assert client.get(f"/files/{fid}/summary").status_code == 404
@@ -543,7 +527,7 @@ def test_deleting_a_summary_lets_the_file_be_summarized_again(client, storage, l
     assert client.post(f"/files/{fid}/summary").status_code == 200
     assert len(llm) > calls
     login_as(uid="u2")
-    assert client.delete(f"/files/{fid}/summary").status_code == 404  # başkasının dosyası
+    assert client.delete(f"/files/{fid}/summary").status_code == 404
 
 
 def test_failed_cloud_summary_leaves_a_failed_row_that_is_reused(client, storage, login_as, llm, session_factory, monkeypatch):
@@ -556,7 +540,7 @@ def test_failed_cloud_summary_leaves_a_failed_row_that_is_reused(client, storage
     monkeypatch.setattr(summarize, "_chat", boom)
     assert client.post(f"/files/{fid}/summary").status_code == 502
     assert client.post(f"/files/{fid}/summary").status_code == 502
-    (row,) = _ai_rows(session_factory)  # ikinci deneme yeni satır açmadı
+    (row,) = _ai_rows(session_factory)
     assert row.status == "failed" and row.result is None
     assert _file(client, fid)["has_summary"] is False and _summaries(client) == []
 
@@ -601,10 +585,8 @@ def test_failed_attempt_rows_are_removed_when_the_source_is_deleted(client, stor
     assert _ai_rows(session_factory) == []
 
 
-# --- Parolalı dosyalar -------------------------------------------------------------------------------------
-
 DATA = __import__("pathlib").Path(__file__).parent / "data"
-WORD_PASSWORD = "parola123"  # tests/data/encrypted-*.docx bu parolayla şifrelenmiştir (içinde "Gizli belge" yazar)
+WORD_PASSWORD = "parola123"
 
 
 def _encrypted_pdf(text: str, user_password: str, owner_password: str = "sahip") -> bytes:
@@ -615,7 +597,7 @@ def _encrypted_pdf(text: str, user_password: str, owner_password: str = "sahip")
             encryption=pymupdf.PDF_ENCRYPT_AES_256,
             user_pw=user_password,
             owner_pw=owner_password,
-            permissions=pymupdf.PDF_PERM_ACCESSIBILITY | pymupdf.PDF_PERM_PRINT,  # kopyalama/değiştirme kısıtlı
+            permissions=pymupdf.PDF_PERM_ACCESSIBILITY | pymupdf.PDF_PERM_PRINT,
         )
 
 
@@ -628,8 +610,8 @@ def test_encrypted_pdf_asks_for_a_password_without_leaving_a_failed_row(client, 
     fid = _ready_file(client, storage, "gizli.pdf", _encrypted_pdf("Gizli rapor icerigi", "123456"))
     r = client.post(f"/files/{fid}/summary")
     assert r.status_code == 423 and _error_code(r) == "password_required"
-    assert llm == []                        # LLM'e hiçbir şey gitmedi
-    assert _ai_rows(session_factory) == []  # "başarısız" satırı da açılmadı
+    assert llm == []
+    assert _ai_rows(session_factory) == []
 
 
 def test_wrong_pdf_password_is_423_invalid(client, storage, login_as, llm):
@@ -739,14 +721,9 @@ def test_chat_disables_thinking_and_drops_think_blocks(monkeypatch):
     assert sent["payload"]["stream"] is True
 
 
-
-# --- İptal: istemci gidince özetleme durur, süren model çağrısı kesilir ----------------------------------------------
-
-
 @pytest.fixture
 def streaming_llm(monkeypatch):
-    """Gerçek bir HTTP sunucusu: her 20 ms'de bir "kelime" akıtır (en çok 500). Kaç kelime yazıldığını ve bağlantının
-    ne zaman koptuğunu kaydeder; model sunucusunun (llama-server) davranışının küçük bir taklidi."""
+    """Kelime kelime yanıt akıtan gerçek bir HTTP sunucusu; bağlantının ne zaman koptuğunu kaydeder."""
     state = {"sent": 0, "broken": threading.Event(), "requests": 0, "total": 500}
 
     class Handler(BaseHTTPRequestHandler):
@@ -789,8 +766,8 @@ def test_cancelling_stops_the_model_call_mid_generation(streaming_llm):
     started = time.monotonic()
     with summarize.cancellable(cancel), pytest.raises(summarize.Cancelled):
         summarize._chat("sistem", "belge")
-    assert time.monotonic() - started < 3          # 500 kelime 10 sn sürerdi; iptalde hemen çıkar
-    assert streaming_llm["broken"].wait(2)          # bağlantı kapandı: sunucu üretimi bırakmak zorunda
+    assert time.monotonic() - started < 3
+    assert streaming_llm["broken"].wait(2)
     assert streaming_llm["sent"] < 100
 
 
@@ -806,10 +783,10 @@ def test_cancel_reaches_parallel_chunk_calls_and_stops_later_ones(streaming_llm,
     monkeypatch.setattr(settings, "llm_concurrency", 2)
     cancel = threading.Event()
     threading.Timer(0.3, cancel.set).start()
-    big = ("Bu cümle belgenin bir parçasıdır. " * 40 + "\n") * 40  # birkaç parça
+    big = ("Bu cümle belgenin bir parçasıdır. " * 40 + "\n") * 40
     with summarize.cancellable(cancel), pytest.raises(summarize.Cancelled):
         summarize.summarize_text(big)
-    assert streaming_llm["requests"] <= 2          # ilk dalgadan sonra yeni çağrı başlamadı
+    assert streaming_llm["requests"] <= 2
 
 
 def test_cancelled_summary_marks_the_attempt_failed(client, storage, login_as, llm, session_factory, monkeypatch):
@@ -827,12 +804,9 @@ def test_cancelled_summary_marks_the_attempt_failed(client, storage, login_as, l
     assert _file(client, fid)["has_summary"] is False
 
 
-# --- Özetleme işi bağlantıdan bağımsızdır: uygulama kapanınca sürer, yalnızca "Durdur" durdurur ----------------------
-
-
 @pytest.fixture
 def slow_summary(monkeypatch):
-    """Serbest bırakılana kadar süren (ve iptali yoklayan) sahte özetleme. Kaç kez çağrıldığını sayar."""
+    """Serbest bırakılana kadar süren sahte özetleme."""
     state = {"release": threading.Event(), "started": threading.Event(), "calls": 0}
 
     def slow(extracted):
@@ -849,7 +823,7 @@ def slow_summary(monkeypatch):
 
 
 def _client_leaves(monkeypatch):
-    """İstemci bağlantıyı bıraktı (uygulama arka plana alındı ya da kapatıldı)."""
+    """İstemci bağlantıyı bıraktı."""
     from starlette.requests import Request
 
     async def gone(self):
@@ -859,11 +833,7 @@ def _client_leaves(monkeypatch):
 
 
 def _wait_for_status(session_factory, wanted, timeout=5):
-    """Özetleme işi bitene kadar bekler, sonra kaydın [wanted] durumunda olduğunu doğrular.
-
-    İş sürerken veritabanı yoklanmaz: testlerdeki SQLite tek bağlantıyı bütün iş parçacıklarıyla paylaşır (StaticPool);
-    işin açık işlemi sürerken başka bir iş parçacığının oturumu kapanırsa (ROLLBACK) işin yazdıkları da geri alınırdı.
-    Üretimde (PostgreSQL, bağlantı havuzu) her iş parçacığının kendi bağlantısı vardır."""
+    """Özetleme işi bitince kaydın [wanted] durumunda olduğunu doğrular."""
     from app import summary_jobs
 
     deadline = time.monotonic() + timeout
@@ -881,11 +851,11 @@ def test_summary_keeps_running_after_the_app_disconnects(
     fid = _ready_file(client, storage, "a.txt", b"merhaba dunya", "text/plain")
     with monkeypatch.context() as m:
         _client_leaves(m)
-        assert client.post(f"/files/{fid}/summary").status_code == 499  # yanıtı bekleyen kalmadı
+        assert client.post(f"/files/{fid}/summary").status_code == 499
     assert slow_summary["started"].wait(2)
     from app import summary_jobs
 
-    assert summary_jobs._jobs  # iş durmadı: sunucuda sürüyor
+    assert summary_jobs._jobs
     slow_summary["release"].set()
     row = _wait_for_status(session_factory, "done")
     assert row.result == "Bu belge uzun sürdü."
@@ -905,12 +875,12 @@ def test_reconnecting_joins_the_running_summary_instead_of_starting_again(
 
     answer = {}
     second = threading.Thread(target=lambda: answer.update(r=client.post(f"/files/{fid}/summary")))
-    second.start()  # uygulama yeniden açıldı ve aynı dosyayı sordu
+    second.start()
     time.sleep(0.2)
     slow_summary["release"].set()
     second.join(5)
     assert answer["r"].status_code == 200 and answer["r"].json()["summary"] == "Bu belge uzun sürdü."
-    assert slow_summary["calls"] == 1  # ikinci istek yeni özetleme başlatmadı
+    assert slow_summary["calls"] == 1
     assert len(_ai_rows(session_factory)) == 1 and len(_summaries(client)) == 1
 
 
@@ -920,7 +890,6 @@ def test_join_only_never_starts_a_new_summary(client, storage, login_as, llm, se
     r = client.post(f"/files/{fid}/summary", json={"join_only": True})
     assert r.status_code == 404 and _error_code(r) == "no_running_summary"
     assert llm == [] and _ai_rows(session_factory) == []
-    # Özet varsa katılma isteği kayıtlı özeti döndürür.
     client.post(f"/files/{fid}/summary")
     r = client.post(f"/files/{fid}/summary", json={"join_only": True})
     assert r.status_code == 200 and r.json()["summary"] == SUMMARY
@@ -953,7 +922,6 @@ def test_cancel_endpoint_stops_the_running_summary(
     row = _wait_for_status(session_factory, "failed")
     assert row.result is None and _summaries(client) == []
     assert _file(client, fid)["has_summary"] is False
-    # Durdurulan dosya yeniden özetlenebilir.
     slow_summary["release"].set()
     assert client.post(f"/files/{fid}/summary").json()["summary"] == "Bu belge uzun sürdü."
 
@@ -964,10 +932,9 @@ def test_cancel_that_arrives_before_the_job_starts_prevents_it(client, storage, 
     login_as(uid="u1")
     fid = _ready_file(client, storage, "a.txt", b"merhaba dunya", "text/plain")
     started = time.monotonic()
-    assert client.post(f"/files/{fid}/summary/cancel").status_code == 204  # dosya okunurken "Durdur"
+    assert client.post(f"/files/{fid}/summary/cancel").status_code == 204
     me = client.get("/me").json()["id"]
     assert summary_jobs.cancel_requested(uuid.UUID(me), uuid.UUID(fid), since=started)
-    # Durdur'dan SONRA gönderilen yeni istek ise normal özetlenir (eski iptal onu etkilemez).
     r = client.post(f"/files/{fid}/summary")
     assert r.status_code == 200 and llm
 
@@ -977,7 +944,7 @@ def test_cancel_without_a_running_summary_is_harmless(client, storage, login_as,
     fid = _ready_file(client, storage, "a.txt", b"merhaba dunya", "text/plain")
     assert client.post(f"/files/{fid}/summary/cancel").status_code == 204
     login_as(uid="u2")
-    assert client.post(f"/files/{fid}/summary/cancel").status_code == 404  # başkasının dosyası
+    assert client.post(f"/files/{fid}/summary/cancel").status_code == 404
 
 
 def test_summaries_left_processing_by_a_restart_are_marked_failed(client, storage, login_as, session_factory):
@@ -992,15 +959,13 @@ def test_summaries_left_processing_by_a_restart_are_marked_failed(client, storag
         assert ai_results.fail_unfinished(db) == 1
         assert db.query(AIResult).one().status == "failed"
 
-# --- Özet tek paragraftır ---------------------------------------------------------------------------------------------
-
 
 def test_model_answer_is_turned_into_one_paragraph():
     p = summarize._paragraph
     assert p("Özet: Bu belge bir rapordur.") == "Bu belge bir rapordur."
     assert p("**Özet:** Bu belge\nbir rapordur.\n\nSonuçları da içerir.") == "Bu belge bir rapordur. Sonuçları da içerir."
     assert p("## Başlık\n- Bu belge bir maddedir.\n- İkinci madde.") == "Başlık Bu belge bir maddedir. İkinci madde."
-    assert p("Bu belge bir rapordur. Sonuçları da yarı") == "Bu belge bir rapordur."   # yarıda kesilen cümle düşer
+    assert p("Bu belge bir rapordur. Sonuçları da yarı") == "Bu belge bir rapordur."
     assert p("This document is a report.") == "This document is a report."
 
 
@@ -1057,11 +1022,6 @@ def test_trim_to_sentence_keeps_a_single_unfinished_sentence():
     assert summarize._trim_to_sentence("Bir. İki. Üçü yarım") == "Bir. İki."
 
 
-
-# --- Eski Word belgesi (.doc) ------------------------------------------------------------------------------
-# .doc, .docx ile aynı türdür ("docx"): aynı ayar, aynı akış, aynı parola kuralları. Örnek dosyalar LibreOffice ile
-# hazırlandı; parolalıları RC4 (Office 97/2000) ve RC4 CryptoAPI yöntemleriyle şifrelidir (tests/data/make_encrypted_doc.py).
-
 ENCRYPTED_DOCS = ["encrypted-lo-rc4.doc", "encrypted-rc4.doc", "encrypted-capi40.doc", "encrypted-capi128.doc"]
 
 
@@ -1072,7 +1032,7 @@ def test_word_family_is_one_kind():
     ]:
         assert summarize.kind_of(name, mime) == "docx", (name, mime)
     assert summarize.kind_of("tablo.xls", "application/vnd.ms-excel") is None
-    assert summarize.kind_of("macro.docm", None) is None  # makrolu belge ön izlenir ama özetlenmez (uygulamadaki AiPolicy ile aynı)
+    assert summarize.kind_of("macro.docm", None) is None
 
 
 def test_summarizes_legacy_doc_like_docx(client, storage, login_as, llm):
@@ -1082,9 +1042,9 @@ def test_summarizes_legacy_doc_like_docx(client, storage, login_as, llm):
     assert r.status_code == 200, r.text
     sent = llm[-1][1]
     assert "Algoritma Analizi Ders Notları" in sent and "ğüşiöçİĞÜŞÖÇ" in sent
-    assert "for (int i = 0; i < 10; i++) {" in sent        # kod satırları olduğu gibi
-    assert "H00 | H01 | H02" in sent                        # tablo satırı
-    assert "HYPERLINK" not in sent and "\x13" not in sent   # alan kodları metne sızmaz
+    assert "for (int i = 0; i < 10; i++) {" in sent
+    assert "H00 | H01 | H02" in sent
+    assert "HYPERLINK" not in sent and "\x13" not in sent
     assert "ÜSTBİLGİ" not in sent
 
 
@@ -1114,7 +1074,6 @@ def test_encrypted_legacy_doc_password_flow(client, storage, login_as, llm, sess
 
 
 def test_decrypted_legacy_doc_never_touches_the_disk(monkeypatch):
-    # msoffcrypto eski .doc'un çözülmüş halini geçici dosyaya yazar; burada bellekte kalması denetlenir.
     import tempfile
 
     def no_disk(*a, **k):
@@ -1135,7 +1094,7 @@ def test_decrypted_legacy_doc_equals_the_plain_one():
 
 
 def _doc_with_flags(bits: int) -> bytes:
-    """Düz bir .doc'un FIB bayraklarına [bits] ekler (WordDocument akışı küçük bir dosyada kendi sektöründedir)."""
+    """Düz bir .doc'un FIB bayraklarına [bits] ekler."""
     data = bytearray((DATA / "plain-rich.doc").read_bytes())
     i = 512
     while i + 12 < len(data):
@@ -1180,19 +1139,16 @@ def test_broken_legacy_doc_is_422_not_500(client, storage, login_as, llm):
 def test_legacy_doc_text_cleanup():
     clean = legacy_doc._clean
     assert clean("Merhaba\rDünya\r") == "Merhaba\nDünya\n"
-    # alan: komut atılır, sonuç kalır; iç içe alan; sonuçsuz alan tümüyle atılır
     assert clean('Bkz. \x13 HYPERLINK "http://x" \x14bağlantı\x15 burada') == "Bkz. bağlantı burada"
     assert clean("a\x13 X \x13 Y \x14iç\x15 \x14dış\x15 b") == "adış b"
     assert clean("a\x13 TOC \x15b") == "ab"
-    # tablo: hücre sonu \x07, satır sonu iki \x07; boş hücre fazladan \x07
     assert clean("a\x07b\x07\x07c\x07d\x07\x07") == "a | b\nc | d\n"
     assert clean("a\x07\x07\x07b\x07\x07") == "a\nb\n"
-    # satır/sayfa sonu, sekme, resim ve not işaretleri
     assert clean("bir\x0biki\x0cüç\x01\x02\x05\x08x\ty") == "bir\niki\n\nüçx y"
 
 
 def test_corrupted_word_files_never_crash_extraction():
-    """Rastgele bozulmuş .doc (şifreli olanlar dahil) ya özetlenir ya da SummaryError olur; başka istisna olmaz."""
+    """Bozuk .doc ya özetlenir ya da SummaryError olur; başka hata çıkmaz."""
     import random
 
     rnd = random.Random(7)
@@ -1210,8 +1166,7 @@ def test_corrupted_word_files_never_crash_extraction():
 
 
 def test_hostile_container_does_not_burn_cpu_or_memory():
-    """Parolası bilinen ama OLE yapısı uydurma bir .doc (mini akış zinciri milyarlarca sektör iddia eder). Bir kütüphane
-    onu yeniden yazarken yüz milyonlarca adım atıp belleği tüketiyordu; çözme artık hiçbir OLE dosyası yazmaz."""
+    """Uydurma OLE yapılı bir .doc işlemciyi ve belleği tüketmemeli."""
     start = time.monotonic()
     try:
         clear = summarize.unlock((DATA / "hostile-ministream.doc").read_bytes(), "a.doc", None, WORD_PASSWORD)
@@ -1219,9 +1174,6 @@ def test_hostile_container_does_not_burn_cpu_or_memory():
     except summarize.SummaryError:
         pass
     assert time.monotonic() - start < 2
-
-
-# --- Plan sınırları: bulut özeti Plus'a özel, ücretsiz planda en çok 3 özet -------------------------------------
 
 
 def _make_plus(client, session_factory):
@@ -1249,7 +1201,7 @@ def test_free_plan_cannot_summarize_in_cloud(client, storage, login_as, llm, rea
     assert r.status_code == 402, r.text
     assert r.json()["detail"]["code"] == "plus_required"
     assert "Plus" in r.json()["detail"]["message"]
-    assert llm == []  # yapay zeka hiç çağrılmadı
+    assert llm == []
     assert _file(client, fid)["has_summary"] is False
 
 
@@ -1263,7 +1215,6 @@ def test_free_plan_can_save_three_local_summaries_then_402(client, storage, logi
     assert r.json()["detail"]["code"] == "summary_limit"
     assert "3 dosya" in r.json()["detail"]["message"]
     assert _file(client, ids[3])["has_summary"] is False
-    # Sınır doluyken özeti zaten olan dosya (ve aynı içerikli kopyası) yine özetini getirir: yeni özet sayılmaz.
     assert _put_local(client, ids[0], "başka").json()["summary"] == "Telefonda üretildi."
     copy = _ready_file(client, storage, "kopya.txt", b"metin 0", "text/plain")
     assert _put_local(client, copy).status_code == 200

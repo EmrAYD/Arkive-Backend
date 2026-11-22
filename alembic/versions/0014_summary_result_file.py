@@ -1,4 +1,4 @@
-"""file_summaries.result_file_id: özetin AI Sonuçlarım klasöründeki .txt dosyası
+"""file_summaries.result_file_id
 
 Revision ID: 0014
 Revises: 0013

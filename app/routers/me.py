@@ -28,7 +28,7 @@ def _me_out(db: Session, user: User) -> MeOut:
 
 @router.get("/me", response_model=MeOut)
 def read_me(user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> MeOut:
-    """Giriş yapmış kullanıcının profili ve depolama durumu. İlk çağrıda kullanıcı veritabanına eklenir."""
+    """Kullanıcının profili ve depolama durumu."""
     return _me_out(db, user)
 
 
@@ -36,8 +36,7 @@ def read_me(user: User = Depends(get_current_user), db: Session = Depends(get_db
 def update_me(
     body: MeUpdate, user: User = Depends(get_current_user), db: Session = Depends(get_db)
 ) -> MeOut:
-    """Kullanıcı ayarlarını günceller. Çöp kutusu süresi kısaltılırsa, süresi dolan öğeler bir sonraki
-    temizlikte (en geç bir saat içinde ya da çöp kutusu açılınca) kalıcı silinir."""
+    """Kullanıcı ayarlarını günceller."""
     if body.trash_retention_days is not None:
         user.trash_retention_days = body.trash_retention_days
     db.commit()
@@ -48,10 +47,7 @@ def update_me(
 def change_plan(
     body: PlanChange, user: User = Depends(get_current_user), db: Session = Depends(get_db)
 ) -> MeOut:
-    """DENEME İÇİN: ödeme almadan planı değiştirir (Plus'a geç / Free'ye dön). Plus aboneliği 30 günlüktür.
-    Ayar kapalıysa (PLAN_SWITCH_ENABLED=false) 403; plan tabloda tanımlı değilse 404.
-
-    Free'ye dönen kullanıcının dosyaları silinmez; kullanım yeni sınırı aşıyorsa yer açana kadar dosya yükleyemez."""
+    """Deneme için ödemesiz plan değiştirme. PLAN_SWITCH_ENABLED kapalıysa 403."""
     if not settings.plan_switch_enabled:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Plan değiştirme kapalı.")
     try:

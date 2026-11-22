@@ -1,12 +1,7 @@
-"""Test verisi üretir: düz bir Word 97-2003 .doc dosyasından parolalı .doc (Word'ün yazdığı biçimde).
+"""Test verisi: düz bir .doc dosyasından parolalı .doc üretir.
 
-    python make_encrypted_doc.py girdi.doc cikti.doc PAROLA rc4            # RC4, Office 97/2000 uyumlu (MD5)
-    python make_encrypted_doc.py girdi.doc cikti.doc PAROLA capi 128       # RC4 CryptoAPI (SHA-1), 40 ya da 128 bit
-
-Girdi, tablo akışı "1Table" olan bir .doc olmalıdır (LibreOffice'in kaydettiği gibi). Şifreleme başlığı Table akışının
-başına eklenir, FIB'deki tüm Table konumları buna göre kaydırılır; akışlar 512 baytlık bloklar halinde RC4'lenir.
-Üretilen dosyalar msoffcrypto ve LibreOffice ile (doğru parolayla açılır, yanlışla açılmaz) doğrulanmıştır.
-Yalnızca test içindir."""
+Kullanım: python make_encrypted_doc.py girdi.doc cikti.doc PAROLA rc4 (ya da: capi 128)
+"""
 import hashlib, os, struct, sys
 import olefile
 
@@ -69,13 +64,11 @@ def patch_fib_offsets(wd, delta):
             struct.pack_into('<I', wd, p + n * 8, fc + delta)
     return bytes(wd)
 
-# ---- en küçük CFB (v3, 512 bayt sektör) yazıcısı ----
 def write_cfb(streams, path):
     SEC, MINI, CUT = 512, 64, 4096
     ENDOFCHAIN, FREE, FATSECT = 0xFFFFFFFE, 0xFFFFFFFF, 0xFFFFFFFD
     small = {n: d for n, d in streams.items() if len(d) < CUT}
     big = {n: d for n, d in streams.items() if len(d) >= CUT}
-    # mini akış
     mini_data = bytearray(); mini_fat = []; mini_start = {}
     for n, d in small.items():
         mini_start[n] = len(mini_data) // MINI
@@ -105,7 +98,6 @@ def write_cfb(streams, path):
     minifat_first = chain(minifat_secs)
     mini_first = chain(mini_secs)
     big_first = {n: chain(c) for n, c in big_secs.items()}
-    # dizin
     def pack_entry(name, typ, color, left, right, child, start, size):
         nm = (name.encode('utf-16-le') + b'\0\0') if name else b''
         b = bytearray(128)
@@ -123,7 +115,7 @@ def write_cfb(streams, path):
         mid = (lo + hi) // 2
         i = order[mid]
         left[i] = build(lo, mid); right[i] = build(mid + 1, hi)
-        return i + 1  # dizin dizini (kök 0)
+        return i + 1
     root_child = build(0, len(order))
     ents = [pack_entry('Root Entry', 5, 1, NOSTREAM, NOSTREAM, root_child, mini_first if mini_secs else ENDOFCHAIN, len(mini_data))]
     for i, n in enumerate(nodes):

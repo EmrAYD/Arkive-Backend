@@ -1,10 +1,5 @@
 """ai_results.folder_id kaldırılır
 
-Sonucun hangi klasörde durduğu, sonuç dosyasının (ai_results.result_file_id -> files.folder_id) kendi klasörüdür. Ayrı
-tutulan folder_id sonuç dosyası taşınınca güncellenmiyordu (bayat kalıyordu) ve hiçbir yerde okunmuyordu.
-
-Geri alınırsa sütun yeniden eklenir ve sonuç dosyalarının klasöründen doldurulur.
-
 Revision ID: 0020
 Revises: 0019
 Create Date: 2026-11-02

@@ -56,13 +56,10 @@ def list_trash(
     db: Session = Depends(get_db),
     storage: Storage | None = Depends(get_optional_storage),
 ) -> TrashOut:
-    """Çöp kutusu: doğrudan silinmiş dosya ve klasörler (bir klasörle birlikte silinenler o klasörün içindedir).
-
-    Listelemeden önce süresi dolanlar kalıcı silinir; böylece arka plan görevi çalışmasa bile liste doğru olur.
-    """
+    """Çöp kutusundaki dosya ve klasörler. Önce süresi dolanlar silinir."""
     try:
         trash_logic.purge_expired(db, storage, user_id=user.id)
-    except Exception:  # temizlik başarısız olsa da liste açılabilmeli
+    except Exception:
         log.exception("Çöp temizliği başarısız")
         db.rollback()
 
@@ -81,7 +78,7 @@ def trashed_folder_contents(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> TrashFolderContents:
-    """Çöpteki bir klasörün içini gösterir (salt okunur; ön izleme için dosyalar `GET /files/{id}` ile açılır)."""
+    """Çöpteki bir klasörün içi."""
     folder = trash_logic.get_trashed_folder(db, user, folder_id)
     folders, files = trash_logic.trashed_children(db, folder)
     now = trash_logic.utcnow()
@@ -98,7 +95,7 @@ def trashed_folder_contents(
 def restore_from_trash(
     body: TrashIds, user: User = Depends(get_current_user), db: Session = Depends(get_db)
 ) -> TrashCount:
-    """Seçilen öğeleri geri yükler. Özgün klasörü yoksa ya da o da çöpteyse en üst seviyeye gelir."""
+    """Seçilenleri geri yükler; eski klasörü yoksa en üste gelir."""
     return TrashCount(count=trash_logic.restore(db, user, body.file_ids, body.folder_ids))
 
 
@@ -109,8 +106,7 @@ def delete_from_trash(
     db: Session = Depends(get_db),
     storage: Storage | None = Depends(get_optional_storage),
 ) -> TrashCount:
-    """Seçilen öğeleri KALICI siler (geri alınamaz). Yalnızca çöpteki öğeler silinebilir."""
-    # Çöpte olmayan (normal) bir öğenin kimliği gönderilirse sessizce yok sayılır: bu uç yalnızca çöp içindir.
+    """Seçilenleri kalıcı olarak siler."""
     file_ids = list(
         db.scalars(
             select(File.id).where(
@@ -136,5 +132,5 @@ def empty_trash(
     db: Session = Depends(get_db),
     storage: Storage | None = Depends(get_optional_storage),
 ) -> TrashCount:
-    """Çöp kutusunu boşaltır (her şeyi kalıcı siler)."""
+    """Çöp kutusunu boşaltır."""
     return TrashCount(count=trash_logic.empty_trash(db, user, storage))

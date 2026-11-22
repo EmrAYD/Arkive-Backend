@@ -1,8 +1,4 @@
-"""Firebase ID token doğrulamasını GERÇEK google-auth koduyla, çevrimdışı test eder.
-
-Google'ın sertifika indirmesi taklit edilir; token'lar test anahtarıyla gerçekten imzalanır.
-Böylece imza, süre, audience ve issuer kontrolleri gerçekten çalışmış olur.
-"""
+"""Firebase token doğrulamasını gerçek google-auth koduyla, çevrimdışı dener."""
 import datetime
 import time
 
@@ -15,7 +11,7 @@ from cryptography.x509.oid import NameOID
 from google.auth import crypt, jwt
 from google.oauth2 import id_token as google_id_token
 
-PROJECT = "arkive-test"  # conftest.py'deki FIREBASE_PROJECT_ID ile aynı
+PROJECT = "arkive-test"
 KID = "test-key-1"
 
 
@@ -48,7 +44,7 @@ def keys():
 
 @pytest.fixture(autouse=True)
 def fake_google_certs(monkeypatch, keys):
-    """Google'ın yayınladığı sertifikalar yerine güvenilen test sertifikasını sun."""
+    """Google sertifikaları yerine test sertifikası."""
     _, cert_pem = keys["trusted"]
     monkeypatch.setattr(google_id_token, "_fetch_certs", lambda request, url: {KID: cert_pem})
 

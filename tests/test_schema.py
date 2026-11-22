@@ -1,4 +1,4 @@
-"""ER diyagramındaki tabloların veritabanı kuralları (silme zincirleri, CHECK, UNIQUE)."""
+"""Veritabanı kuralları: silme zincirleri, CHECK ve UNIQUE."""
 import uuid
 
 import pytest
@@ -51,9 +51,6 @@ def make_plan(db, name="Free"):
     return plan
 
 
-# --- Folders: yeni alanlar ---------------------------------------------------
-
-
 def test_folder_color_and_favorite_defaults(db):
     user = make_user(db)
     folder = Folder(user_id=user.id, name="Belgeler", location="home")
@@ -62,9 +59,6 @@ def test_folder_color_and_favorite_defaults(db):
     db.refresh(folder)
     assert folder.color is None
     assert folder.favorite is False
-
-
-# --- Files -------------------------------------------------------------------
 
 
 def test_file_defaults(db):
@@ -111,9 +105,6 @@ def test_deleting_user_deletes_files(db):
     db.delete(user)
     db.commit()
     assert db.query(File).count() == 0
-
-
-# --- Abonelik ve ödeme -------------------------------------------------------
 
 
 def test_plan_name_unique(db):
@@ -171,9 +162,6 @@ def test_provider_payment_id_unique(db):
         db.commit()
 
 
-# --- AI sonuçları ------------------------------------------------------------
-
-
 def test_ai_result_has_the_er_columns_and_content_hash():
     columns = set(AIResult.__table__.columns.keys())
     assert columns == {"id", "status", "result", "date", "file_id", "content_hash"}
@@ -187,16 +175,13 @@ def test_ai_result_stores_the_summary_text_and_is_deleted_with_its_file(db):
     assert db.query(AIResult).one().result == "Bu belge bir rapordur."
     db.delete(f)
     db.commit()
-    assert db.query(AIResult).count() == 0  # ON DELETE CASCADE (ER diyagramındaki gibi)
+    assert db.query(AIResult).count() == 0
 
 
 def test_ai_result_needs_a_file(db):
     db.add(AIResult(status="done", result="sahipsiz"))
     with pytest.raises(IntegrityError):
         db.commit()
-
-
-# --- Paylaşımlar -------------------------------------------------------------
 
 
 def test_share_defaults_to_view(db):

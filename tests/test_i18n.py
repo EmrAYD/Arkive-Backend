@@ -1,4 +1,4 @@
-"""Sunucunun iki dilli olması: hata mesajları isteğin dilinde (Accept-Language), özet ise istenen dilde yazılır."""
+"""Hata mesajları isteğin dilinde, özet ise istenen dilde."""
 import ast
 import pathlib
 
@@ -10,9 +10,6 @@ from tests.test_summary import _ready_file
 
 APP = pathlib.Path(__file__).resolve().parent.parent / "app"
 EN = {"Accept-Language": "en"}
-
-
-# --- Accept-Language -------------------------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -36,10 +33,9 @@ def test_accept_language_picks_the_best_supported_language(header, language):
 def test_error_messages_follow_the_request_language(client, storage, login_as):
     login_as(uid="u1")
     missing = "/files/00000000-0000-0000-0000-000000000000"
-    assert client.get(missing).json()["detail"] == "Dosya bulunamadı"  # başlık yok: Türkçe (eski sürümler)
+    assert client.get(missing).json()["detail"] == "Dosya bulunamadı"
     assert client.get(missing, headers={"Accept-Language": "tr"}).json()["detail"] == "Dosya bulunamadı"
     assert client.get(missing, headers=EN).json()["detail"] == "File not found"
-    # Değişkenli mesajlar da çevrilir.
     r = client.post("/files/init", json={"name": "büyük.bin", "size": 11 * 1024**2}, headers=EN)
     assert r.status_code == 413
     assert r.json()["detail"] == "The file is too large. On the Free plan you can upload at most 10 MB per file."
@@ -50,7 +46,7 @@ def test_coded_errors_translate_only_their_message(client, storage, login_as, mo
     monkeypatch.setattr(settings, "llm_base_url", "http://llm.test/v1")
     monkeypatch.setattr(settings, "llm_model", "test-model")
     fid = _ready_file(client, storage, "a.txt", b"merhaba dunya", "text/plain")
-    r = client.post(f"/files/{fid}/summary", headers=EN)  # ücretsiz plan: bulut özeti yok
+    r = client.post(f"/files/{fid}/summary", headers=EN)
     assert r.status_code == 402
     assert r.json()["detail"] == {
         "code": "plus_required",
@@ -67,8 +63,7 @@ def test_restored_items_get_a_suffix_in_the_request_language():
 
 
 def _turkish_messages() -> list[tuple[str, int, str]]:
-    """Koddaki kullanıcıya giden Türkçe hata mesajları: HTTPException / SummaryError / yardımcılarına verilen sabitler ve
-    bu çağrılarda adıyla kullanılan modül sabitleri."""
+    """Koddaki kullanıcıya giden Türkçe hata mesajları."""
     callers = {"HTTPException", "SummaryError", "_unauthorized", "_plan_error", "JSONResponse", "translate"}
     found: list[tuple[str, int, str]] = []
     for path in APP.rglob("*.py"):
@@ -82,7 +77,6 @@ def _turkish_messages() -> list[tuple[str, int, str]]:
             for target in node.targets
             if isinstance(target, ast.Name)
         }
-        # f-string'lerin sabit parçaları ayrı mesaj değildir (değişkenli mesajlar kalıplarla çevrilir, aşağıda sınanır).
         in_fstring = {id(v) for node in ast.walk(tree) if isinstance(node, ast.JoinedStr) for v in node.values}
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
@@ -107,19 +101,15 @@ def test_every_error_message_has_an_english_translation():
     assert len(messages) > 40
     missing = [m for m in messages if not i18n.has_translation(m[2])]
     assert missing == []
-    # Değişkenli mesajlar (f-string) kalıplarla çevrilir.
     assert i18n.translate("Ücretsiz planda en çok 1 dosya özetlenebilir. Sınırsız özet için Plus'a geçin.", "en") == (
         "On the free plan, at most 1 file can be summarized. Go Plus for unlimited summaries."
     )
     assert i18n.translate("Gold planı tanımlı değil.", "en") == "The Gold plan isn't defined."
 
 
-# --- Özetin dili --------------------------------------------------------------------------------------------------
-
-
 @pytest.fixture()
 def plus(monkeypatch):
-    """Kullanıcı Plus sayılır (bulut özeti açık)."""
+    """Kullanıcıyı Plus yapar."""
     from app.routers import files as files_router
 
     monkeypatch.setattr(files_router, "current_plan", lambda db, user: ("Plus", 20 * 1024**3))
@@ -158,7 +148,6 @@ def test_summary_language_defaults_to_the_request_language(client, storage, logi
     fid = _ready_file(client, storage, "notes.txt", b"merhaba dunya", "text/plain")
     assert client.post(f"/files/{fid}/summary", headers=EN).status_code == 200
     assert "İngilizce" in english_llm[0][1]
-    # Uygulama İngilizce olsa da özet dili ayrıca Türkçe seçilebilir.
     other = _ready_file(client, storage, "b.txt", b"baska bir metin", "text/plain")
     assert client.post(f"/files/{other}/summary", json={"language": "tr"}, headers=EN).status_code == 200
     system, user = english_llm[-1]

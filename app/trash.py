@@ -1,15 +1,4 @@
-"""Çöp kutusu mantığı: yumuşak silme, geri yükleme, kalıcı silme ve süresi dolanları temizleme.
-
-Silme iki aşamalıdır:
-  1. "Sil" öğeyi çöpe atar: `deleted_at` dolar, öğe normal listelerden kaybolur ama dosya içeriği RustFS'te
-     ve kotada kalır (geri yüklenebilsin diye).
-  2. Çöpten silinince ya da süre (kullanıcının `trash_retention_days` ayarı, varsayılan 30 gün) dolunca
-     kayıtlar ve RustFS nesneleri kalıcı silinir, kullanım sayacı düşer.
-
-Bir klasör çöpe atılınca içindeki her şey (alt klasörler ve dosyalar) AYNI zaman damgasıyla işaretlenir.
-Çöp kutusunda yalnızca "kök" öğeler görünür: üst klasörüyle aynı damgayı taşımayanlar (doğrudan atılanlar).
-Geri yüklerken de aynı damgayı taşıyanlar birlikte geri gelir; daha önce ayrıca atılmış olanlar çöpte kalır.
-"""
+"""Çöp kutusu: çöpe atma, geri yükleme, kalıcı silme ve süresi dolanları temizleme."""
 import logging
 import math
 import uuid
@@ -26,7 +15,7 @@ from app.storage import Storage, StorageError
 
 log = logging.getLogger(__name__)
 
-_CHUNK = 500  # IN (...) listelerini SQLite'ın değişken sınırına takılmasın diye parçalarız
+_CHUNK = 500
 
 
 def utcnow() -> datetime:
@@ -34,7 +23,7 @@ def utcnow() -> datetime:
 
 
 def as_utc(value: datetime) -> datetime:
-    """SQLite saat dilimsiz tarih döner; PostgreSQL'de saat dilimli. İkisini de UTC'li hale getirir."""
+    """Tarihi UTC'ye çevirir; SQLite saat dilimsiz döner."""
     return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
 
 
@@ -43,13 +32,13 @@ def purge_at(deleted_at: datetime, retention_days: int) -> datetime:
 
 
 def days_left(deleted_at: datetime, retention_days: int, now: datetime | None = None) -> int:
-    """Kalıcı silinmeye kaç gün kaldı (yukarı yuvarlanır; en az 0)."""
+    """Kalıcı silinmeye kalan gün."""
     remaining = purge_at(deleted_at, retention_days) - (now or utcnow())
     return max(0, math.ceil(remaining.total_seconds() / 86400))
 
 
 def _tree(root_ids: list[uuid.UUID]):
-    """Verilen klasörler ve tüm alt klasörlerinin kimlikleri (özyinelemeli sorgu)."""
+    """Klasörlerin ve tüm alt klasörlerinin kimlikleri."""
     tree = select(Folder.id).where(Folder.id.in_(root_ids)).cte("tree", recursive=True)
     parent = tree.alias()
     return tree.union_all(select(Folder.id).where(Folder.parent_id == parent.c.id))
@@ -60,19 +49,13 @@ def _chunks(items: list, size: int = _CHUNK):
         yield items[i : i + size]
 
 
-# --- Çöpe atma -------------------------------------------------------------
-
-
 def trash_file(db: Session, file: File, ts: datetime | None = None) -> None:
     file.deleted_at = ts or utcnow()
     db.commit()
 
 
 def trash_folder(db: Session, folder: Folder, ts: datetime | None = None) -> None:
-    """Klasörü, alt klasörlerini ve içindeki dosyaları aynı damgayla çöpe atar.
-
-    Daha önce ayrıca çöpe atılmış olanların (deleted_at dolu) damgası değişmez.
-    """
+    """Klasörü içindekilerle birlikte çöpe atar."""
     ts = ts or utcnow()
     tree = _tree([folder.id])
     db.execute(
@@ -88,11 +71,8 @@ def trash_folder(db: Session, folder: Folder, ts: datetime | None = None) -> Non
     db.commit()
 
 
-# --- Çöp kutusunun içeriği -------------------------------------------------
-
-
 def root_trashed_files(db: Session, user: User) -> list[File]:
-    """Çöpteki, doğrudan atılmış dosyalar (üst klasörüyle birlikte atılanlar hariç)."""
+    """Doğrudan çöpe atılmış dosyalar."""
     query = (
         select(File)
         .outerjoin(Folder, File.folder_id == Folder.id)
@@ -131,7 +111,7 @@ def root_trashed_folders(db: Session, user: User) -> list[Folder]:
 
 
 def get_trashed_folder(db: Session, user: User, folder_id: uuid.UUID) -> Folder:
-    """Kullanıcının çöpteki klasörü; çöpte olmayan ya da başkasının klasörü için 404."""
+    """Kullanıcının çöpteki klasörü; yoksa 404."""
     folder = db.scalar(
         select(Folder).where(
             Folder.id == folder_id, Folder.user_id == user.id, Folder.deleted_at.is_not(None)
@@ -143,10 +123,7 @@ def get_trashed_folder(db: Session, user: User, folder_id: uuid.UUID) -> Folder:
 
 
 def trashed_children(db: Session, folder: Folder) -> tuple[list[Folder], list[File]]:
-    """Çöpteki klasörün içindekiler: onunla AYNI damgayla atılmış alt klasörler ve hazır dosyalar.
-
-    Klasörden önce ayrıca atılmış olanlar (farklı damga) çöp kutusunun kök listesinde görünür, burada değil.
-    """
+    """Çöpteki klasörün içindekiler: onunla birlikte atılmış alt klasörler ve dosyalar."""
     folders = list(
         db.scalars(
             select(Folder)
@@ -174,7 +151,7 @@ def trashed_children(db: Session, folder: Folder) -> tuple[list[Folder], list[Fi
 
 
 def folder_contents(db: Session, folder: Folder) -> tuple[int, int]:
-    """(dosya sayısı, toplam bayt): klasörle BİRLİKTE çöpe atılmış hazır dosyalar."""
+    """Klasörle birlikte atılmış dosyaların sayısı ve toplam boyutu."""
     tree = _tree([folder.id])
     count, size = db.execute(
         select(func.count(File.id), func.coalesce(func.sum(File.size), 0)).where(
@@ -186,13 +163,10 @@ def folder_contents(db: Session, folder: Folder) -> tuple[int, int]:
     return count, size
 
 
-# --- Geri yükleme ----------------------------------------------------------
-
-
 def _unique_folder_name(
     db: Session, user_id: uuid.UUID, parent_id: uuid.UUID | None, location: str, name: str
 ) -> str:
-    """Hedefte aynı adlı (çöpte olmayan) klasör varsa "Ad (geri yüklendi)", "Ad (geri yüklendi 2)"… döner."""
+    """Aynı adlı klasör varsa "Ad (geri yüklendi)" gibi yeni bir ad döner."""
 
     def taken(candidate: str) -> bool:
         query = select(func.count()).select_from(Folder).where(
@@ -210,7 +184,7 @@ def _unique_folder_name(
         return name
     n = 1
     while True:
-        suffix = i18n.restored_suffix(n)  # isteğin dilinde: " (geri yüklendi)" / " (restored)"
+        suffix = i18n.restored_suffix(n)
         candidate = name[: 255 - len(suffix)] + suffix
         if not taken(candidate):
             return candidate
@@ -218,12 +192,7 @@ def _unique_folder_name(
 
 
 def restore(db: Session, user: User, file_ids: list[uuid.UUID], folder_ids: list[uuid.UUID]) -> int:
-    """Çöpteki öğeleri geri yükler; kaç öğe geri yüklendiğini döner (bulunamayanlar sessizce atlanır).
-
-    Özgün üst klasör artık yoksa ya da o da çöpteyse öğe en üst seviyeye (klasörsüz) geri gelir.
-    Hedefte aynı adlı bir klasör varsa geri yüklenen klasörün adına "(geri yüklendi)" eklenir; aynı adlı
-    dosya varsa dosyanın adına uzantıdan önce "(geri yüklendi)" eklenir.
-    """
+    """Öğeleri geri yükler ve sayısını döner. Eski klasör yoksa öğe en üste gelir."""
     restored = 0
 
     folders = list(
@@ -243,7 +212,6 @@ def restore(db: Session, user: User, file_ids: list[uuid.UUID], folder_ids: list
             if parent is None or parent.deleted_at is not None:
                 parent_id = None
         name = _unique_folder_name(db, user.id, parent_id, folder.location, folder.name)
-        # Önce kökü (ad çakışması çözülmüş olarak), sonra aynı damgalı alt öğeleri geri getir.
         db.execute(
             update(Folder)
             .where(Folder.id == folder.id)
@@ -261,7 +229,7 @@ def restore(db: Session, user: User, file_ids: list[uuid.UUID], folder_ids: list
             .values(deleted_at=None)
         )
         restored += 1
-    db.commit()  # dosya kontrolleri klasörlerin güncel durumunu görsün
+    db.commit()
 
     files = list(
         db.scalars(
@@ -275,17 +243,12 @@ def restore(db: Session, user: User, file_ids: list[uuid.UUID], folder_ids: list
             parent = db.get(Folder, file.folder_id)
             if parent is None or parent.deleted_at is not None:
                 file.folder_id = None
-        # Hedefte aynı adlı dosya varsa "ad (geri yüklendi).uzantı"; adı çözmeden ÖNCE çöpten çıkarma,
-        # böylece dosya kendi adıyla çakışmaz (çöpteki dosyalar zaten çakışma kontrolünde sayılmaz).
         file.name = unique_file_name(db, user.id, file.folder_id, file.name, restored=True)
         file.deleted_at = None
-        db.flush()  # sıradaki dosya, bu dosyanın yeni adını da görsün
+        db.flush()
         restored += 1
     db.commit()
     return restored
-
-
-# --- Kalıcı silme ----------------------------------------------------------
 
 
 def hard_delete(
@@ -295,17 +258,7 @@ def hard_delete(
     file_ids: list[uuid.UUID],
     folder_ids: list[uuid.UUID],
 ) -> int:
-    """Dosyaları ve klasörleri (alt klasörleri ve içindeki dosyalarla) KALICI siler.
-
-    Veritabanındaki alt kayıtların silinmesini ON DELETE CASCADE yapar; ama veritabanı iki şeyi bilmez:
-      1. RustFS'teki nesneler silinmeli,
-      2. kullanım sayacı (used_storage) silinen tamamlanmış dosyaların boyutu kadar düşmeli.
-    Önce veritabanı, sonra depolama silinir: tersi olursa kayıtlar var ama dosyalar yok durumu çıkardı
-    (daha kötü). En kötü ihtimal, silinemeyen nesnelerin sahipsiz kalmasıdır; log'a yazılır.
-
-    Kullanıcıya ait olmayan ya da bulunamayan kimlikler sessizce atlanır. Silinen öğe sayısını (istenen
-    kimliklerden bulunanlar) döner.
-    """
+    """Dosya ve klasörleri kalıcı olarak siler; depolamadaki nesneleri de siler ve kullanım sayacını düşürür."""
     files: dict[uuid.UUID, File] = {}
     for chunk in _chunks(file_ids):
         for f in db.scalars(select(File).where(File.user_id == user.id, File.id.in_(chunk))):
@@ -322,15 +275,12 @@ def hard_delete(
             files[f.id] = f
 
     if files and storage is None:
-        # Nesneleri silemeyeceğimiz halde kayıtları silersek RustFS'te sahipsiz dosyalar kalırdı.
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Dosya depolama yapılandırılmamış")
 
     keys = [f.storage_key for f in files.values()]
-    # Kullanım sayacına yalnızca tamamlanmış dosyalar yansımıştı (bkz. files.complete_upload).
     freed = sum(f.size for f in files.values() if f.status in ("ready", "deleted"))
     requested = len(folders) + sum(1 for fid in file_ids if fid in files)
 
-    # Silinen dosyanın özeti, aynı içerikli başka bir dosya varsa ona devredilir; yoksa dosyayla birlikte silinir (CASCADE).
     ai_results.settle_deleted_sources(db, user, set(files))
     for chunk in _chunks(list(files)):
         db.execute(delete(File).where(File.id.in_(chunk)))
@@ -341,7 +291,6 @@ def hard_delete(
             update(User)
             .where(User.id == user.id)
             .values(
-                # GREATEST/max(a, b) PostgreSQL ile SQLite'ta farklı olduğu için taşınabilir CASE kullanılır.
                 used_storage=case((User.used_storage < freed, 0), else_=User.used_storage - freed)
             )
         )
@@ -356,7 +305,7 @@ def hard_delete(
 
 
 def empty_trash(db: Session, user: User, storage: Storage | None) -> int:
-    """Kullanıcının çöp kutusundaki her şeyi kalıcı siler."""
+    """Çöp kutusunu boşaltır."""
     files = root_trashed_files(db, user)
     folders = root_trashed_folders(db, user)
     return hard_delete(db, user, storage, [f.id for f in files], [f.id for f in folders])
@@ -365,11 +314,7 @@ def empty_trash(db: Session, user: User, storage: Storage | None) -> int:
 def purge_expired(
     db: Session, storage: Storage | None, user_id: uuid.UUID | None = None, now: datetime | None = None
 ) -> int:
-    """Çöpte bekleme süresi (kullanıcının ayarı) dolan öğeleri kalıcı siler. Silinen öğe sayısını döner.
-
-    Hem arka plan görevi hem de çöp kutusu her listelendiğinde çağrılır. Depolama yapılandırılmamışsa
-    dosya içeren işler atlanır (nesneler silinemez), bir sonraki turda yeniden denenir.
-    """
+    """Süresi dolan öğeleri kalıcı olarak siler ve sayısını döner."""
     now = now or utcnow()
     query = select(User)
     if user_id is not None:
