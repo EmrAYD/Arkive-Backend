@@ -34,7 +34,7 @@ class Settings(BaseSettings):
     llm_timeout_seconds: int = 120
     llm_concurrency: int = 4
     llm_vision: bool = True
-    summary_file_kinds: str = "text,pdf,docx"
+    summary_file_kinds: str = "text,pdf,docx,xlsx,pptx"
     vision_max_pages: int = 12
     vision_pages_per_request: int = 3
     vision_render_scale: float = 1.4

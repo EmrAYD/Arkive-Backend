@@ -100,8 +100,18 @@ _EN: dict[str, str] = {
     "Bu dosya için süren bir özetleme yok.": "There is no summary in progress for this file.",
     "Özetleme iptal edildi.": "Summarizing was cancelled.",
     "Özetleme sırasında beklenmeyen bir hata oluştu.": "An unexpected error occurred while summarizing.",
-    "Bu dosya türü özetlenemiyor. Metin, PDF ve Word (DOCX, DOC) dosyaları özetlenebilir.":
-        "This file type can't be summarized. Text, PDF and Word (DOCX, DOC) files can be summarized.",
+    "Bu dosya türü özetlenemiyor. Metin, PDF, Word (DOCX, DOC), Excel (XLSX) ve PowerPoint (PPTX) dosyaları "
+    "özetlenebilir.":
+        "This file type can't be summarized. Text, PDF, Word (DOCX, DOC), Excel (XLSX) and PowerPoint (PPTX) files "
+        "can be summarized.",
+    "Excel dosyası okunamadı (bozuk olabilir ya da eski .xls biçiminde).":
+        "Couldn't read the Excel file (it may be corrupt or in the old .xls format).",
+    "PowerPoint sunusu okunamadı (bozuk olabilir ya da eski .ppt biçiminde).":
+        "Couldn't read the PowerPoint presentation (it may be corrupt or in the old .ppt format).",
+    "Şifreli Excel dosyası okunamadı (bozuk ya da desteklenmeyen şifreleme).":
+        "Couldn't read the encrypted Excel file (corrupt or unsupported encryption).",
+    "Şifreli PowerPoint sunusu okunamadı (bozuk ya da desteklenmeyen şifreleme).":
+        "Couldn't read the encrypted PowerPoint presentation (corrupt or unsupported encryption).",
     "PDF okunamadı (bozuk olabilir).": "Couldn't read the PDF (it may be corrupt).",
     "Şifreli PDF özetlenemez.": "Encrypted PDFs can't be summarized.",
     "PDF sayfaları okunamadı (bozuk olabilir).": "Couldn't read the PDF pages (it may be corrupt).",

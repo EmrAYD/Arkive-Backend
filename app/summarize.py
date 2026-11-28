@@ -12,6 +12,7 @@ from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import date, datetime, time, timedelta
 
 import httpx
 
@@ -35,6 +36,24 @@ _TEXT_EXT = {"txt", "md", "markdown", "csv", "tsv", "json", "xml", "yaml", "yml"
 _DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 _WORD_MIMES = {_DOCX_MIME, "application/msword", "application/vnd.ms-word"}
 _WORD_EXT = {"docx", "doc", "dot"}
+_EXCEL_MIMES = {
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.template",
+    "application/vnd.ms-excel.sheet.macroenabled.12",
+    "application/vnd.ms-excel.template.macroenabled.12",
+}
+_EXCEL_EXT = {"xlsx", "xlsm", "xltx", "xltm"}
+_POWERPOINT_MIMES = {
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "application/vnd.openxmlformats-officedocument.presentationml.slideshow",
+    "application/vnd.openxmlformats-officedocument.presentationml.template",
+    "application/vnd.ms-powerpoint.presentation.macroenabled.12",
+    "application/vnd.ms-powerpoint.slideshow.macroenabled.12",
+    "application/vnd.ms-powerpoint.template.macroenabled.12",
+}
+_POWERPOINT_EXT = {"pptx", "pptm", "ppsx", "ppsm", "potx", "potm"}
+
+OFFICE_MAX_UNPACKED_BYTES = 300 * 1024 * 1024
 
 SYSTEM_PROMPT = (
     "Sen bir belge özetleme asistanısın. Kullanıcının verdiği belgenin ne olduğunu ve neleri içerdiğini Türkçe, kısa ve "
@@ -45,7 +64,13 @@ SYSTEM_PROMPT = (
 )
 
 
-UNSUPPORTED_MESSAGE = "Bu dosya türü özetlenemiyor. Metin, PDF ve Word (DOCX, DOC) dosyaları özetlenebilir."
+UNSUPPORTED_MESSAGE = (
+    "Bu dosya türü özetlenemiyor. Metin, PDF, Word (DOCX, DOC), Excel (XLSX) ve PowerPoint (PPTX) dosyaları "
+    "özetlenebilir."
+)
+EXCEL_UNREADABLE = "Excel dosyası okunamadı (bozuk olabilir ya da eski .xls biçiminde)."
+POWERPOINT_UNREADABLE = "PowerPoint sunusu okunamadı (bozuk olabilir ya da eski .ppt biçiminde)."
+TOO_LARGE_MESSAGE = "Dosya özetlenemeyecek kadar büyük."
 
 TRUNCATED_NOTE = "\n\n(Dosya çok uzun olduğu için yalnızca ilk bölümü özetlendi.)"
 
@@ -132,13 +157,17 @@ def enabled_kinds() -> set[str]:
 
 
 def kind_of(name: str, mime_type: str | None) -> str | None:
-    """Dosyanın türü: "pdf", "docx" ya da "text"; desteklenmiyorsa None."""
+    """Dosyanın türü: "pdf", "docx", "xlsx", "pptx" ya da "text"; desteklenmiyorsa None."""
     mime = (mime_type or "").lower()
     ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
     if mime == "application/pdf" or ext == "pdf":
         kind = "pdf"
     elif mime in _WORD_MIMES or ext in _WORD_EXT:
         kind = "docx"
+    elif mime in _EXCEL_MIMES or ext in _EXCEL_EXT:
+        kind = "xlsx"
+    elif mime in _POWERPOINT_MIMES or ext in _POWERPOINT_EXT:
+        kind = "pptx"
     elif mime.startswith("text/") or ext in _TEXT_EXT:
         kind = "text"
     else:
@@ -276,6 +305,8 @@ def unlock(data: bytes, name: str, mime_type: str | None, password: str | None) 
         return _unlock_pdf(data, password)
     if kind == "docx":
         return _unlock_docx(data, password)
+    if kind in ("xlsx", "pptx"):
+        return _unlock_office(data, password, _ENCRYPTED_UNREADABLE[kind])
     return data
 
 
@@ -299,12 +330,26 @@ def _unlock_pdf(data: bytes, password: str | None) -> bytes:
         doc.close()
 
 
+_ENCRYPTED_UNREADABLE = {
+    "docx": "Şifreli Word belgesi okunamadı (bozuk ya da desteklenmeyen şifreleme).",
+    "xlsx": "Şifreli Excel dosyası okunamadı (bozuk ya da desteklenmeyen şifreleme).",
+    "pptx": "Şifreli PowerPoint sunusu okunamadı (bozuk ya da desteklenmeyen şifreleme).",
+}
+
+
 def _unlock_docx(data: bytes, password: str | None) -> bytes:
     """Parolalı .docx ve .doc dosyalarını bellekte çözer."""
     if not data.startswith(_OLE_MAGIC):
         return data
     if legacy_doc.is_word_document(data):
         return _unlock_legacy_doc(data, password)
+    return _unlock_office(data, password, _ENCRYPTED_UNREADABLE["docx"])
+
+
+def _unlock_office(data: bytes, password: str | None, unreadable: str) -> bytes:
+    """Parolalı Office dosyasını (Word, Excel, PowerPoint) bellekte çözer; şifresizse olduğu gibi verir."""
+    if not data.startswith(_OLE_MAGIC):
+        return data
     import msoffcrypto
     from msoffcrypto.exceptions import FileFormatError, InvalidKeyError
 
@@ -325,8 +370,8 @@ def _unlock_docx(data: bytes, password: str | None) -> bytes:
     except FileFormatError:
         return data
     except Exception as e:  # noqa: BLE001
-        log.info("Şifreli Word belgesi çözülemedi: %s", type(e).__name__)
-        raise SummaryError(422, "Şifreli Word belgesi okunamadı (bozuk ya da desteklenmeyen şifreleme).") from e
+        log.info("Şifreli Office belgesi çözülemedi: %s", type(e).__name__)
+        raise SummaryError(422, unreadable) from e
 
 
 def _unlock_legacy_doc(data: bytes, password: str | None) -> bytes:
@@ -373,6 +418,149 @@ def _docx_text(data: bytes) -> str:
     return "\n".join(lines)
 
 
+_SLIDE_WORDS = {"tr": "Slayt", "en": "Slide"}
+_NOTES_WORDS = {"tr": "Konuşmacı notu", "en": "Speaker notes"}
+
+_PRESENTATION_MAIN = "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"
+_PRESENTATION_MACRO_MAIN = "application/vnd.ms-powerpoint.presentation.macroEnabled.main+xml"
+_SHOW_AND_TEMPLATE_MAINS = {
+    "application/vnd.openxmlformats-officedocument.presentationml.slideshow.main+xml": _PRESENTATION_MAIN,
+    "application/vnd.openxmlformats-officedocument.presentationml.template.main+xml": _PRESENTATION_MAIN,
+    "application/vnd.ms-powerpoint.slideshow.macroEnabled.main+xml": _PRESENTATION_MACRO_MAIN,
+    "application/vnd.ms-powerpoint.template.macroEnabled.main+xml": _PRESENTATION_MACRO_MAIN,
+}
+
+
+def _check_unpacked_size(data: bytes, unreadable: str) -> None:
+    """Zip içindekilerin açılmış toplamı sınırı aşıyorsa durur (zip bombası)."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            total = sum(info.file_size for info in zf.infolist())
+    except (zipfile.BadZipFile, ValueError) as e:
+        raise SummaryError(422, unreadable) from e
+    if total > OFFICE_MAX_UNPACKED_BYTES:
+        raise SummaryError(413, TOO_LARGE_MESSAGE)
+
+
+def _cell_text(value) -> str:
+    """Excel hücresinin yazı hali; tarihler ISO biçiminde, ondalıklar 10 anlamlı basamakla."""
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "TRUE" if value else "FALSE"
+    if isinstance(value, float):
+        return str(int(value)) if value.is_integer() and abs(value) < 1e15 else f"{value:.10g}"
+    if isinstance(value, datetime):
+        if value.time() == time(0, 0):
+            return value.date().isoformat()
+        return value.isoformat(sep=" ", timespec="minutes")
+    if isinstance(value, (date, time)):
+        return value.isoformat()
+    if isinstance(value, timedelta):
+        return str(value)
+    return " ".join(str(value).split())
+
+
+def _excel_text(data: bytes) -> str:
+    """Excel çalışma kitabının sayfaları; her satır hücreleri " | " ile ayrılmış tek satırdır."""
+    from openpyxl import load_workbook
+
+    _check_unpacked_size(data, EXCEL_UNREADABLE)
+    lines: list[str] = []
+    size = 0
+    try:
+        workbook = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+    except Exception as e:  # noqa: BLE001
+        log.info("Excel dosyası açılamadı: %s", type(e).__name__)
+        raise SummaryError(422, EXCEL_UNREADABLE) from e
+    try:
+        for sheet in workbook.worksheets:
+            sheet.reset_dimensions()
+            lines.append(f"# {sheet.title}")
+            for row in sheet.iter_rows(values_only=True):
+                cells = [_cell_text(v) for v in row]
+                while cells and not cells[-1]:
+                    cells.pop()
+                if not cells:
+                    continue
+                line = " | ".join(cells)
+                lines.append(line)
+                size += len(line) + 1
+                if size > settings.summary_max_chars:
+                    return "\n".join(lines)
+    except Exception as e:  # noqa: BLE001
+        log.info("Excel dosyası okunamadı: %s", type(e).__name__)
+        raise SummaryError(422, EXCEL_UNREADABLE) from e
+    finally:
+        workbook.close()
+    return "\n".join(lines)
+
+
+def _as_presentation(data: bytes) -> bytes:
+    """Gösteriyi (.ppsx) ve şablonu (.potx) python-pptx'in açtığı sunu türüne çevirir; içerik değişmez."""
+    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        types = zf.read("[Content_Types].xml").decode("utf-8")
+        changed = types
+        for source, target in _SHOW_AND_TEMPLATE_MAINS.items():
+            changed = changed.replace(source, target)
+        if changed == types:
+            return data
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as target_zip:
+            for info in zf.infolist():
+                body = changed.encode("utf-8") if info.filename == "[Content_Types].xml" else zf.read(info)
+                target_zip.writestr(info, body)
+        return out.getvalue()
+
+
+def _shape_lines(shapes) -> Iterator[str]:
+    """Slayttaki yazılar: metin kutuları, tablolar (hücreler " | " ile), grafik başlıkları ve gruplar."""
+    from pptx.shapes.group import GroupShape
+
+    for shape in shapes:
+        if isinstance(shape, GroupShape):
+            yield from _shape_lines(shape.shapes)
+            continue
+        if shape.has_text_frame:
+            text = shape.text_frame.text.replace("\v", "\n").strip()
+            if text:
+                yield text
+        if shape.has_table:
+            for row in shape.table.rows:
+                cells = [" ".join(cell.text.split()) for cell in row.cells]
+                if any(cells):
+                    yield " | ".join(cells)
+        if shape.has_chart and shape.chart.has_title and shape.chart.chart_title.has_text_frame:
+            title = shape.chart.chart_title.text_frame.text.strip()
+            if title:
+                yield title
+
+
+def _powerpoint_text(data: bytes) -> str:
+    """Sunudaki slaytların yazıları ve konuşmacı notları, slayt sırasıyla."""
+    from pptx import Presentation
+
+    _check_unpacked_size(data, POWERPOINT_UNREADABLE)
+    language = current_summary_language()
+    slide_word = _SLIDE_WORDS.get(language, _SLIDE_WORDS["tr"])
+    notes_word = _NOTES_WORDS.get(language, _NOTES_WORDS["tr"])
+    lines: list[str] = []
+    try:
+        presentation = Presentation(io.BytesIO(_as_presentation(data)))
+        for number, slide in enumerate(presentation.slides, start=1):
+            lines.append(f"# {slide_word} {number}")
+            lines.extend(_shape_lines(slide.shapes))
+            if slide.has_notes_slide:
+                frame = slide.notes_slide.notes_text_frame
+                notes = frame.text.replace("\v", "\n").strip() if frame is not None else ""
+                if notes:
+                    lines.append(f"{notes_word}: {notes}")
+    except Exception as e:  # noqa: BLE001
+        log.info("PowerPoint sunusu okunamadı: %s", type(e).__name__)
+        raise SummaryError(422, POWERPOINT_UNREADABLE) from e
+    return "\n".join(lines)
+
+
 def extract(data: bytes, name: str, mime_type: str | None) -> Extracted:
     """Dosyadan özetlenecek içeriği çıkarır; içerik yoksa 422."""
     kind = kind_of(name, mime_type)
@@ -382,8 +570,14 @@ def extract(data: bytes, name: str, mime_type: str | None) -> Extracted:
         result = _pdf_extract(data)
         if result.page_images:
             return result
+    elif kind == "docx":
+        result = Extracted(text=_word_text(data))
+    elif kind == "xlsx":
+        result = Extracted(text=_excel_text(data))
+    elif kind == "pptx":
+        result = Extracted(text=_powerpoint_text(data))
     else:
-        result = Extracted(text=_word_text(data) if kind == "docx" else _decode(data))
+        result = Extracted(text=_decode(data))
     text = re.sub(r"[ \t]+", " ", result.text)
     text = re.sub(r"\n{3,}", "\n\n", text).strip()
     if not text:
