@@ -437,8 +437,8 @@ def _run_cloud_summary(
                 ai_results.fail(db, ai_row)
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Dosya bulunamadı")
         try:
-            extracted = summarize.extract(data, file.name, file.mime_type)
             with summarize.cancellable(cancel), summarize.summary_language(language):
+                extracted = summarize.extract(data, file.name, file.mime_type)
                 text = summarize.summarize(extracted)
         except summarize.SummaryError as e:
             ai_results.fail(db, ai_row)

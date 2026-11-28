@@ -83,7 +83,7 @@ def llm(monkeypatch):
     """Çağrıları kaydeden sahte LLM."""
     monkeypatch.setattr(settings, "llm_base_url", "http://llm.test/v1")
     monkeypatch.setattr(settings, "llm_model", "test-model")
-    monkeypatch.setattr(settings, "summary_file_kinds", "text,pdf,docx")
+    monkeypatch.setattr(settings, "summary_file_kinds", "text,pdf,docx,xlsx,pptx")
     calls: list[tuple[str, str]] = []
 
     def fake_chat(system, user, max_tokens=None):
@@ -277,11 +277,11 @@ def _file(client, fid):
     return client.get(f"/files/{fid}").json()
 
 
-def test_default_kinds_include_text_pdf_and_docx():
+def test_default_kinds_include_text_pdf_word_excel_and_powerpoint():
     from app.summarize import enabled_kinds
 
-    assert settings.summary_file_kinds == "text,pdf,docx"
-    assert enabled_kinds() == {"text", "pdf", "docx"}
+    assert settings.summary_file_kinds == "text,pdf,docx,xlsx,pptx"
+    assert enabled_kinds() == {"text", "pdf", "docx", "xlsx", "pptx"}
 
 
 def test_kinds_can_be_restricted_to_plain_text(client, storage, login_as, monkeypatch):
@@ -1260,3 +1260,192 @@ def test_deleting_a_summary_gives_the_free_slot_back(client, storage, login_as, 
     assert client.delete(f"/files/{ids[0]}/summary").status_code == 204
     assert client.get("/me").json()["summary_count"] == 2
     assert _put_local(client, ids[3]).status_code == 200
+
+
+def _xlsx() -> bytes:
+    from datetime import datetime
+
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    sales = wb.active
+    sales.title = "Satışlar"
+    sales.append(["Ürün", "Adet", "Fiyat", "Tarih"])
+    sales.append(["Kalem", 3, 12.5, datetime(2026, 11, 28)])
+    sales.append(["Defter", 10, 0.1 + 0.2, datetime(2026, 11, 28, 14, 30)])
+    sales.append([])
+    sales.append([None, None, "Toplam ağırlık", None])
+    notes = wb.create_sheet("Notlar")
+    notes["A1"] = "Kasım sonu sayımı"
+    notes["C1000"] = "Son satır"
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def _pptx() -> bytes:
+    from pptx import Presentation
+    from pptx.util import Inches
+
+    prs = Presentation()
+    title = prs.slides.add_slide(prs.slide_layouts[0])
+    title.shapes.title.text = "Veri Yapıları"
+    title.placeholders[1].text = "Dördüncü hafta"
+    body = prs.slides.add_slide(prs.slide_layouts[1])
+    body.shapes.title.text = "Yığınlar"
+    body.placeholders[1].text_frame.text = "LIFO düzeni"
+    body.placeholders[1].text_frame.add_paragraph().text = "push ve pop işlemleri"
+    table = body.shapes.add_table(2, 2, Inches(1), Inches(4), Inches(4), Inches(1)).table
+    table.cell(0, 0).text, table.cell(0, 1).text = "İşlem", "Süre"
+    table.cell(1, 0).text, table.cell(1, 1).text = "push", "O(1)"
+    group = body.shapes.add_group_shape()
+    group.shapes.add_textbox(Inches(5), Inches(5), Inches(2), Inches(1)).text_frame.text = "Grup içi yazı"
+    body.notes_slide.notes_text_frame.text = "Örnek kodu tahtada göster"
+    buf = io.BytesIO()
+    prs.save(buf)
+    return buf.getvalue()
+
+
+def _with_main_type(data: bytes, main_type: str) -> bytes:
+    """Sunuyu başka bir PowerPoint türüne (gösteri, şablon) çevirir; yalnızca içerik türü değişir."""
+    import zipfile
+
+    source = zipfile.ZipFile(io.BytesIO(data))
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as target:
+        for info in source.infolist():
+            body = source.read(info)
+            if info.filename == "[Content_Types].xml":
+                body = body.replace(
+                    b"application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml",
+                    main_type.encode(),
+                )
+            target.writestr(info, body)
+    return out.getvalue()
+
+
+def _encrypt_office(data: bytes, password: str) -> bytes:
+    from msoffcrypto.format.ooxml import OOXMLFile
+
+    out = io.BytesIO()
+    OOXMLFile(io.BytesIO(data)).encrypt(password, out)
+    return out.getvalue()
+
+
+def test_office_kinds():
+    for name, mime, kind in [
+        ("tablo.xlsx", None, "xlsx"), ("MAKRO.XLSM", None, "xlsx"), ("sablon.xltx", None, "xlsx"),
+        ("x.bin", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "xlsx"),
+        ("sunu.pptx", None, "pptx"), ("gosteri.ppsx", None, "pptx"), ("sablon.potx", None, "pptx"),
+        ("x.bin", "application/vnd.openxmlformats-officedocument.presentationml.presentation", "pptx"),
+    ]:
+        assert summarize.kind_of(name, mime) == kind, (name, mime)
+    assert summarize.kind_of("eski.xls", "application/vnd.ms-excel") is None
+    assert summarize.kind_of("eski.ppt", "application/vnd.ms-powerpoint") is None
+
+
+def test_summarizes_excel_sheet_by_sheet(client, storage, login_as, llm):
+    login_as(uid="u1")
+    fid = _ready_file(client, storage, "sayim.xlsx", _xlsx())
+    r = client.post(f"/files/{fid}/summary")
+    assert r.status_code == 200, r.text
+    sent = llm[-1][1]
+    assert "# Satışlar\nÜrün | Adet | Fiyat | Tarih\nKalem | 3 | 12.5 | 2026-11-28\n" in sent
+    assert "Defter | 10 | 0.3 | 2026-11-28 14:30\n | | Toplam ağırlık\n# Notlar\nKasım sonu sayımı\n | | Son satır" in sent
+
+
+def test_long_excel_stops_reading_at_the_limit(client, storage, login_as, llm, monkeypatch):
+    from openpyxl import Workbook
+
+    login_as(uid="u1")
+    monkeypatch.setattr(settings, "summary_max_chars", 500)
+    wb = Workbook()
+    for i in range(5000):
+        wb.active.append([f"satır {i}", i])
+    buf = io.BytesIO()
+    wb.save(buf)
+    fid = _ready_file(client, storage, "uzun.xlsx", buf.getvalue())
+    r = client.post(f"/files/{fid}/summary")
+    assert r.status_code == 200 and r.json()["truncated"] is True
+    assert "satır 10 | 10" in llm[-1][1] and "satır 4999" not in llm[-1][1]
+
+
+def test_summarizes_powerpoint_slides_tables_groups_and_notes(client, storage, login_as, llm):
+    login_as(uid="u1")
+    fid = _ready_file(client, storage, "sunu.pptx", _pptx())
+    r = client.post(f"/files/{fid}/summary")
+    assert r.status_code == 200, r.text
+    sent = llm[-1][1]
+    assert "# Slayt 1\nVeri Yapıları\nDördüncü hafta\n# Slayt 2\nYığınlar\nLIFO düzeni\npush ve pop işlemleri" in sent
+    assert "İşlem | Süre\npush | O(1)" in sent
+    assert "Grup içi yazı" in sent
+    assert "Konuşmacı notu: Örnek kodu tahtada göster" in sent
+
+
+def test_english_summary_labels_slides_in_english():
+    with summarize.summary_language("en"):
+        text = summarize.extract(_pptx(), "sunu.pptx", None).text
+    assert text.startswith("# Slide 1\n") and "Speaker notes: Örnek kodu" in text
+
+
+@pytest.mark.parametrize("name, main_type", [
+    ("gosteri.ppsx", "application/vnd.openxmlformats-officedocument.presentationml.slideshow.main+xml"),
+    ("sablon.potx", "application/vnd.openxmlformats-officedocument.presentationml.template.main+xml"),
+])
+def test_slideshows_and_templates_are_read_like_presentations(client, storage, login_as, llm, name, main_type):
+    login_as(uid="u1")
+    fid = _ready_file(client, storage, name, _with_main_type(_pptx(), main_type))
+    r = client.post(f"/files/{fid}/summary")
+    assert r.status_code == 200, r.text
+    assert "Veri Yapıları" in llm[-1][1]
+
+
+@pytest.mark.parametrize("name, make, expected", [
+    ("gizli.xlsx", _xlsx, "Kasım sonu sayımı"),
+    ("gizli.pptx", _pptx, "Veri Yapıları"),
+])
+def test_encrypted_excel_and_powerpoint_password_flow(
+    client, storage, login_as, llm, session_factory, name, make, expected,
+):
+    login_as(uid="u1")
+    fid = _ready_file(client, storage, name, _encrypt_office(make(), WORD_PASSWORD))
+    r = client.post(f"/files/{fid}/summary")
+    assert r.status_code == 423 and _error_code(r) == "password_required"
+    r = client.post(f"/files/{fid}/summary", json={"password": "yanlis"})
+    assert r.status_code == 423 and _error_code(r) == "password_invalid"
+    assert llm == [] and _ai_rows(session_factory) == []
+    r = client.post(f"/files/{fid}/summary", json={"password": WORD_PASSWORD})
+    assert r.status_code == 200, r.text
+    assert expected in llm[-1][1]
+
+
+@pytest.mark.parametrize("name, data, message", [
+    ("bozuk.xlsx", b"PK\x03\x04 bozuk", summarize.EXCEL_UNREADABLE),
+    ("bozuk.pptx", b"bu bir sunu degil", summarize.POWERPOINT_UNREADABLE),
+    ("bozuk-ole.xlsx", bytes.fromhex("D0CF11E0A1B11AE1") + b"\0" * 2000, summarize._ENCRYPTED_UNREADABLE["xlsx"]),
+    ("yanlis.pptx", None, summarize.POWERPOINT_UNREADABLE),
+])
+def test_unreadable_office_files_are_422(client, storage, login_as, llm, name, data, message):
+    login_as(uid="u1")
+    fid = _ready_file(client, storage, name, data if data is not None else _xlsx())
+    r = client.post(f"/files/{fid}/summary")
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"] == message
+    assert llm == []
+
+
+def test_office_file_that_unpacks_too_large_is_413(client, storage, login_as, llm, monkeypatch):
+    login_as(uid="u1")
+    monkeypatch.setattr(summarize, "OFFICE_MAX_UNPACKED_BYTES", 1000)
+    fid = _ready_file(client, storage, "buyuk.xlsx", _xlsx())
+    assert client.post(f"/files/{fid}/summary").status_code == 413
+    assert llm == []
+
+
+def test_excel_and_powerpoint_can_be_turned_off(client, storage, login_as, llm, monkeypatch):
+    login_as(uid="u1")
+    monkeypatch.setattr(settings, "summary_file_kinds", "text,pdf,docx")
+    xlsx = _ready_file(client, storage, "tablo.xlsx", _xlsx())
+    pptx = _ready_file(client, storage, "sunu.pptx", _pptx())
+    assert client.post(f"/files/{xlsx}/summary").status_code == 415
+    assert client.post(f"/files/{pptx}/summary").status_code == 415

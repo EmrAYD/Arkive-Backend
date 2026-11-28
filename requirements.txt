@@ -13,6 +13,8 @@ cachecontrol>=0.14
 # Bulut özetleme: metin çıkarma ve LLM çağrısı
 pymupdf>=1.24   # PDF: metin çıkarma, sayfaları resme çevirme (görsel ağırlıklı PDF'ler), parolalı PDF'i bellekte açma (AGPL-3.0)
 python-docx>=1.1
+openpyxl>=3.1   # Excel (.xlsx): hücre değerleri, formüllerin son hesaplanan sonuçları
+python-pptx>=1.0   # PowerPoint (.pptx): slayt metinleri, tablolar ve konuşmacı notları
 msoffcrypto-tool>=5.4   # parolalı .docx'i (parola kullanıcıdan gelir) bellekte çözer
 olefile>=0.46   # eski .doc (OLE kapsayıcı) okuma; msoffcrypto-tool da buna bağlıdır
 cryptography>=42   # parolalı eski .doc'un RC4'ü (app/legacy_doc.py) ve testler için
