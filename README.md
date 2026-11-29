@@ -7,6 +7,7 @@ Arkive Android uygulamasının sunucusu. Kullanıcıların klasörlerini, dosyal
 |---|---|
 | API | Python 3.14, FastAPI, Uvicorn |
 | Veritabanı | PostgreSQL 18, SQLAlchemy 2, Alembic |
+| İçerik araması | PostgreSQL tam metin araması (`tsvector` + GIN dizini) |
 | Dosya depolama | RustFS (S3 uyumlu) |
 | Kimlik doğrulama | Firebase Authentication (ID token) |
 | Bulut özetleme | Kendi bilgisayarımızda çalışan model: llama.cpp `llama-server` + Qwen3.5-9B |
@@ -36,7 +37,7 @@ kuralları denetler ve kayıtları tutar.
 | Ne | Sürüm | Not |
 |---|---|---|
 | Python | 3.14 | python.org'dan kurulurken "Add python.exe to PATH" işaretlenmeli |
-| PostgreSQL | 18 | Windows kurulumu pgAdmin'i ve aramanın kullandığı `pg_trgm` eklentisini de getirir |
+| PostgreSQL | 18 | Windows kurulumu pgAdmin'i ve migration 0023'ün açtığı `pg_trgm` eklentisini de getirir |
 | RustFS | güncel sürüm | GitHub'daki `rustfs-windows-x86_64-<sürüm>.zip` içindeki `rustfs.exe` |
 | llama.cpp | güncel sürüm | Yalnızca bulut özeti için; `llama-server.exe` |
 | Firebase projesi | | Uygulamanın kullandığı proje; backend'e yalnızca proje kimliği gerekir |
@@ -133,7 +134,7 @@ Ayarlar `backend\.env` dosyasından okunur (`app/config.py`). Yalnızca ilk ikis
 | `LLM_TIMEOUT_SECONDS` | `120` | Tek model çağrısının en uzun süresi |
 | `LLM_CONCURRENCY` | `4` | Aynı anda gönderilen istek; `llama-server`'ın `-np` değeriyle aynı olmalı |
 | `LLM_VISION` | `true` | Model görsel okuyamıyorsa `false`; o zaman yazısız PDF'ler 422 döner |
-| `SUMMARY_FILE_KINDS` | `text,pdf,docx,xlsx,pptx` | Özetlenen türler; birini kapatmak için listeden çıkarın |
+| `SUMMARY_FILE_KINDS` | `text,pdf,docx,xlsx,pptx` | Özetlenen türler; birini kapatmak için listeden çıkarın. `docx` eski .doc'u, `xlsx` eski .xls'i, `pptx` eski .ppt'yi de kapsar |
 | `SUMMARY_MAX_FILE_BYTES` | 25 MB | Bundan büyük dosya özetlenmez (413) |
 | `SUMMARY_MAX_CHARS` | `200000` | Fazlası kesilir, özetin sonuna not düşülür |
 | `VISION_MAX_PAGES` | `12` | Görsel olarak okunan en çok PDF sayfası |
@@ -207,9 +208,16 @@ LLM_VISION=true
    | PDF | `.pdf` | `pymupdf` | Sayfaların metni; taranmış ya da görselli sayfalar resim olarak |
    | Word | `.docx`, `.doc`, `.dot` | `python-docx`, `app/legacy_doc.py` | Paragraflar ve tablolar (görseller okunmaz) |
    | Excel | `.xlsx`, `.xlsm`, `.xltx`, `.xltm` | `openpyxl` | Her sayfa `# Sayfa adı` başlığıyla, her satır hücreleri ` \| ` ile ayrılmış; formüllerin son hesaplanan sonucu, tarihler `2026-11-28` biçiminde |
+   | Eski Excel | `.xls`, `.xlt` (Excel 95-2003) | `xlrd` | `.xlsx` ile aynı biçimde |
    | PowerPoint | `.pptx`, `.pptm`, `.ppsx`, `.potx` ve makrolu halleri | `python-pptx` | Slayt sırasıyla metin kutuları, tablolar, grafik başlıkları ve konuşmacı notları |
+   | Eski PowerPoint | `.ppt`, `.pps`, `.pot` (PowerPoint 97-2003) | `app/legacy_ppt.py` | Slayt sırasıyla metin kutuları ve konuşmacı notları |
 
-   Eski `.xls` ve `.ppt` desteklenmez. Parolalı Word, Excel ve PowerPoint dosyaları `msoffcrypto-tool` ile çözülür.
+   - Dosyanın türü içerikten anlaşılır: `.xlsx` adlı eski bir dosya ya da `.xls` adlı yeni bir dosya da okunur. Bankaların
+     ve resmi sitelerin "Excel'e aktar" dediği, aslında HTML ya da XML tablo olan `.xls` dosyaları tablo olarak okunur.
+   - Uzantı türden önce gelir: Excel türüyle gelen bir `.csv` düz metin sayılır.
+   - Parolalı Word, Excel ve PowerPoint dosyaları (yeni ve eski biçim) `msoffcrypto-tool` ile çözülür. Excel'in parola
+     sormadan açtığı korumalı kitaplar ("VelvetSweatshop") parola istenmeden açılır.
+   - PowerPoint 95 ve öncesi okunmaz.
 3. **Taranmış PDF** (sayfa başına 20'den az kelime) ve en çok `VISION_MAX_PAGES` sayfalık **görsel ağırlıklı PDF**
    (en az 4 görsel ve iki sayfada birden fazla görsel): sayfalar resme çevrilip metinle birlikte modele verilir; böylece
    grafikler, tablolar ve taranmış sayfalar da özete girer. Taranmış PDF'in yalnızca ilk `VISION_MAX_PAGES` sayfası
@@ -280,12 +288,54 @@ Yükleme üç adımdır: `POST /files/init` → uygulama dosyayı imzalı adrese
 
 - Yüklenen dosyanın metni arka planda çıkarılır ve `file_texts` tablosuna yazılır. Daha önce yüklenmiş dosyalar en
   yenisinden başlayarak sırayla okunur.
-- İçi aranan türler: düz metin ve kod dosyaları, PDF, Word (`.docx`, `.doc`), Excel (`.xlsx`), PowerPoint (`.pptx`),
+- İçi aranan türler: düz metin ve kod dosyaları, PDF, Word (`.docx`, `.doc`), Excel (`.xlsx`, `.xlsm`, `.xltx`,
+  `.xltm`, eski `.xls`, `.xlt`), PowerPoint (`.pptx`, `.ppsx`, `.potx` ve makrolu halleri, eski `.ppt`, `.pps`, `.pot`),
   OpenDocument (`.odt`, `.ods`, `.odp`), RTF, HTML ve EPUB. Parolalı ve taranmış dosyaların yalnızca adı aranır.
+- Excel ve PowerPoint dosyaları özetteki okuyucularla okunur ([Nasıl çalışır](#nasıl-çalışır)). Excel'de sayfa adları,
+  hücre yazıları, sayılar ve tarihler (`2026-11-28`) aranır; formüllerin son hesaplanan sonucu alınır. PowerPoint'te
+  slayt yazıları, tablolar ve konuşmacı notları aranır.
 - Büyük/küçük harf ve Türkçe harfler fark etmez (`kucuk` → "Küçük"). En az 2 harf gerekir; birden çok kelime yazılırsa
   hepsi geçmelidir.
-- PostgreSQL'de `pg_trgm` eklentisiyle hızlanır (migration 0023 açar). Bu eklenti "güvenilir" sayıldığından
-  veritabanında `CREATE` yetkisi olan kullanıcı açabilir; süper kullanıcı gerekmez.
+- İçerikte **kelimenin başından** eşleşir: `rapor` → "Raporları", `2026` → "2026-11-28"; ama `apor` "rapor"u bulmaz.
+  Harf ve rakam dışındaki işaretler kelimeleri ayırır (`FT-48213` iki kelimedir: `ft` ve `48213`). Dosya ve klasör
+  adlarında ise kelimenin herhangi bir yerinden eşleşir.
+- Sıralama: önce adı eşleşen klasörler, sonra adı eşleşen dosyalar (ikisinde de adı aranan kelimeyle başlayanlar
+  önde, sonra ada göre), en sonda yalnızca içeriği eşleşen dosyalar (en yeni dosya önce).
+
+### Tam metin araması (full text search)
+
+İçerik araması PostgreSQL'in tam metin aramasını kullanır (migration 0024).
+
+- **Neden hızlı:** Önceki yöntem metnin içinde `LIKE '%kelime%'` arıyordu; trigram dizini adayları daraltsa da her
+  aday dosyanın bütün metni (1 milyon karaktere kadar) yeniden okunup denetleniyordu. Tam metin aramasında her dosyanın
+  kelimeleri dizinlenirken bir kez çıkarılır ve **GIN dizinine** konur. GIN bir "ters dizin"dir; kitabın sonundaki
+  dizin gibi her kelime için o kelimenin geçtiği dosyaların listesini tutar. Arama metinleri okumaz, dizinde kelimeye
+  bakar; birden çok kelimede listelerin kesişimi alınır.
+- **`file_texts.words`:** dosyanın sadeleştirilmiş kelimeleri (küçük harf, `ç→c`, `ğ→g`, `ı→i`...), her biri bir kez.
+  Backend yazar (`app/text_index.py`, `words_of`); aranan kelimeler de aynı kuralla sadeleştirildiği için ikisi her
+  zaman uyar.
+- **`file_texts.search_vector`:** PostgreSQL'in bu listeden kendisinin ürettiği `tsvector` sütunu:
+  `GENERATED ALWAYS AS (to_tsvector('simple', words)) STORED`. `words` değişince kendiliğinden güncellenir;
+  `ix_file_texts_search` GIN dizini bunun üzerindedir. PostgreSQL 18'de üretilen sütunlar varsayılan olarak `VIRTUAL`
+  olduğu ve bunlar dizinlenemediği için `STORED` açıkça yazılır. Bu sütun yalnızca PostgreSQL'de vardır; modelde
+  (`app/models.py`) yer almaz, `alembic check` onu ve dizinini atlar.
+- **Sorgu:** `search_vector @@ to_tsquery('simple', 'rapor:* & 2026:*')`. `:*` kelimenin başıyla eşleşme, `&` "hepsi
+  geçmeli" demektir.
+- **Neden `simple`:** Kelimeler köke indirilmez ve "ve", "ile" gibi kelimeler atılmaz. Türkçe harfleri kendi
+  sadeleştirmemiz çevirdiği ve kelime başı eşleşmesi `rapor` → "raporları"yı zaten bulduğu için PostgreSQL'in `turkish`
+  kök bulucusu kullanılmaz.
+- **Sınırlar:** PostgreSQL'de bir `tsvector` 1 MB'tan, içindeki her kelime 2 KB'tan küçük olmalıdır. Bu yüzden kelime
+  listesi en çok 400 KB tutulur (`WORDS_MAX_BYTES`) ve 100 karakterden uzun "kelimeler" (base64, karma değerleri)
+  alınmaz. Sınıra ulaşan çok büyük bir dosyada listeye sığmayan kelimeler aranmaz.
+
+**Güncellemeden sonra** `.venv\Scripts\python -m alembic upgrade head` yeterlidir:
+
+- Eski trigram dizini kaldırılır; `words`, `search_vector` sütunları ve GIN dizini eklenir.
+- Daha önce dizinlenmiş dosyaların kelime listesi backend açılınca arka planda kayıtlı metinden doldurulur (dosyalar
+  yeniden indirilmez). Liste dolana kadar o dosyalar içerik aramasında çıkmaz; bu birkaç saniye sürer.
+- Excel ve PowerPoint dosyaları ile daha önce "desteklenmiyor" diye kaydedilen dosyalar yeni okuyucularla baştan
+  okunur.
+- `pg_trgm` eklentisi artık aramada kullanılmaz. Migration 0023 açtığı için kurulu kalır; zararı yoktur.
 
 ## API uçları
 
@@ -339,7 +389,7 @@ Yükleme üç adımdır: `POST /files/init` → uygulama dosyayı imzalı adrese
 
 | Uç | Ne yapar |
 |---|---|
-| `GET /search?q=&mode=all\|name\|content` | Adlarda, içerikte ya da ikisinde arar; vurgulanacak aralıkları ve içerikten bir parça döner |
+| `GET /search?q=&mode=all\|name\|content` | Adlarda, içerikte (tam metin araması, kelime başından) ya da ikisinde arar; vurgulanacak aralıkları ve içerikten bir parça döner |
 | `GET /trash` | Çöp kutusu: `{retention_days, files[], folders[]}`, her öğede kalan gün |
 | `GET /trash/folders/{id}` | Çöpteki bir klasörün içi |
 | `POST /trash/restore` | `{"file_ids"?, "folder_ids"?}` geri yükler |
@@ -348,7 +398,7 @@ Yükleme üç adımdır: `POST /files/init` → uygulama dosyayı imzalı adrese
 
 ## Veritabanı
 
-Şema Alembic migration'larıyla kurulur (`alembic/versions/`, 0001-0023). ER diyagramındaki 8 tablo ve arama tablosu:
+Şema Alembic migration'larıyla kurulur (`alembic/versions/`, 0001-0024). ER diyagramındaki 8 tablo ve arama tablosu:
 
 | Tablo | Ne tutar | Migration |
 |---|---|---|
@@ -360,7 +410,7 @@ Yükleme üç adımdır: `POST /files/init` → uygulama dosyayı imzalı adrese
 | `payments` | Ödemeler (henüz kullanılmıyor) | 0007 |
 | `ai_results` | Özetler: `status`, `result` (özet paragrafı), `content_hash`, `file_id` | 0008, 0016-0018, 0020-0022 |
 | `shares` | Dosya paylaşımları (henüz uç yok) | 0009 |
-| `file_texts` | Aramada kullanılan çıkarılmış metin ve sadeleştirilmiş hali (trigram dizinli) | 0023 |
+| `file_texts` | Aramada kullanılan çıkarılmış metin, sadeleştirilmiş hali ve kelime listesi; PostgreSQL'de bundan üretilen `search_vector` (GIN dizinli) | 0023, 0024 |
 
 - Kullanıcı silinirse klasörleri, dosyaları, abonelikleri ve paylaşımları da silinir; klasör silinirse içindekiler,
   dosya silinirse özetleri ve paylaşımları silinir. RustFS'teki nesneleri veritabanı değil backend siler.
@@ -377,7 +427,19 @@ Yükleme üç adımdır: `POST /files/init` → uygulama dosyayı imzalı adrese
 ```
 
 Testler PostgreSQL, RustFS, model ya da internet gerektirmez: bellekteki SQLite, sahte depolama ve sahte model
-kullanılır; Firebase doğrulaması test anahtarıyla imzalanmış gerçek token'larla denenir.
+kullanılır; Firebase doğrulaması test anahtarıyla imzalanmış gerçek token'larla denenir. SQLite'ta tam metin araması
+yoktur; testlerde aynı kelime başı eşleşmesi `LIKE` ile taklit edilir.
+
+PostgreSQL'e özgü kısım (migration'lar, `tsvector` sütunu, GIN dizini ve sorgu planı) `tests/test_search_postgres.py`
+ile gerçek bir veritabanında denenir. Bunun için **boş** bir test veritabanı açın (ör. pgAdmin'de `arkive_test`) ve
+adresini verin. Bu veritabanındaki her şey silinir; `arkive` veritabanını vermeyin:
+
+```powershell
+$env:TEST_DATABASE_URL = "postgresql+psycopg://postgres:SIFRE@localhost:5432/arkive_test"
+.venv\Scripts\python -m pytest
+```
+
+`TEST_DATABASE_URL` verilmezse bu testler atlanır ("skipped").
 
 ## Sorun giderme
 

@@ -1,4 +1,9 @@
-"""İçerik araması: dosyalardan düz metin çıkarır ve file_texts tablosuna yazar."""
+"""İçerik araması: dosyalardan düz metin çıkarır ve file_texts tablosuna yazar.
+
+Arama PostgreSQL'in tam metin aramasıyla (full text search) yapılır: her dosyanın kelime listesi `words` sütununa
+yazılır, PostgreSQL bundan `search_vector` (tsvector) sütununu kendisi üretir ve GIN dizinine koyar. Sorgu, dizinden
+aranan kelimelerle başlayan sözcükleri bulur; metnin tamamını taramaz.
+"""
 import html
 import io
 import logging
@@ -12,7 +17,7 @@ from sqlalchemy import exists, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app import legacy_doc
+from app import legacy_doc, summarize
 from app.config import settings
 from app.models import File, FileText
 from app.storage import Storage, StorageError
@@ -29,6 +34,14 @@ FAILED = "failed"
 _OLE_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 _ZIP_MAX_BYTES = 100 * 1024 * 1024
 
+_WORD = re.compile(r"[^\W_]+")
+
+WORD_MAX_CHARS = 100
+"""Bundan uzun "kelimeler" (ör. base64 yığınları) aramaya alınmaz."""
+
+WORDS_MAX_BYTES = 400_000
+"""Bir dosyanın kelime listesinin en büyük boyutu (UTF-8). PostgreSQL'de bir tsvector 1 MB'ı geçemez."""
+
 
 class Encrypted(Exception):
     """Dosya parolalı; içeriği okunamaz."""
@@ -38,8 +51,8 @@ _EXT_KINDS = {
     "pdf": {".pdf"},
     "word": {".doc", ".docx", ".docm", ".dot", ".dotx", ".dotm"},
     "odf": {".odt", ".ods", ".odp", ".ott", ".ots", ".otp"},
-    "pptx": {".pptx", ".pptm", ".ppsx", ".potx"},
-    "xlsx": {".xlsx", ".xlsm", ".xltx"},
+    "pptx": {".pptx", ".pptm", ".ppsx", ".ppsm", ".potx", ".potm", ".ppt", ".pps", ".pot"},
+    "xlsx": {".xlsx", ".xlsm", ".xltx", ".xltm", ".xls", ".xlt"},
     "rtf": {".rtf"},
     "epub": {".epub"},
     "html": {".html", ".htm", ".xhtml"},
@@ -57,10 +70,8 @@ _MIME_KINDS = (
               "application/vnd.ms-word")),
     ("odf", ("application/vnd.oasis.opendocument.text", "application/vnd.oasis.opendocument.spreadsheet",
              "application/vnd.oasis.opendocument.presentation")),
-    ("pptx", ("application/vnd.openxmlformats-officedocument.presentationml",
-              "application/vnd.ms-powerpoint.presentation.macroenabled")),
-    ("xlsx", ("application/vnd.openxmlformats-officedocument.spreadsheetml",
-              "application/vnd.ms-excel.sheet.macroenabled")),
+    ("pptx", ("application/vnd.openxmlformats-officedocument.presentationml", "application/vnd.ms-powerpoint")),
+    ("xlsx", ("application/vnd.openxmlformats-officedocument.spreadsheetml", "application/vnd.ms-excel")),
     ("rtf", ("application/rtf", "text/rtf")),
     ("epub", ("application/epub+zip",)),
     ("html", ("text/html", "application/xhtml+xml")),
@@ -113,22 +124,51 @@ def fold(text: str) -> str:
 
 
 def terms(query: str) -> list[str]:
-    """Aranan kelimeler (sade halleriyle), en çok 8 tane."""
+    """Aranan kelimeler (sade halleriyle), en çok 8 tane. Harf ve rakam dışındaki işaretler kelimeleri ayırır."""
     out: list[str] = []
-    for t in fold(query).split():
+    for t in _WORD.findall(fold(query)):
         if t not in out:
             out.append(t)
     return out[:8]
 
 
-def ranges(text: str, words: list[str]) -> list[list[int]]:
-    """[text] içinde kelimelerin geçtiği yerler: [başlangıç, bitiş) çiftleri, sıralı ve çakışmasız."""
+def words_of(folded: str) -> str:
+    """Sade metindeki kelimeler, her biri bir kez ve ilk geçtiği sırayla, boşlukla ayrılmış.
+
+    Tam metin dizini bu listeden kurulur; kelimenin kaç kez geçtiği dizine girmez. Liste [WORDS_MAX_BYTES]'ı aşarsa
+    sonraki kelimeler alınmaz.
+    """
+    seen: set[str] = set()
+    out: list[str] = []
+    size = 0
+    for word in _WORD.findall(folded):
+        if word in seen or len(word) > WORD_MAX_CHARS:
+            continue
+        size += len(word.encode("utf-8")) + 1
+        if size > WORDS_MAX_BYTES:
+            break
+        seen.add(word)
+        out.append(word)
+    return " ".join(out)
+
+
+def tsquery(words: list[str]) -> str:
+    """PostgreSQL sorgusu: her kelimeyle başlayan bir sözcük bulunmalı ("rapor" -> "raporlar")."""
+    return " & ".join(f"'{w}':*" for w in words)
+
+
+def ranges(text: str, words: list[str], word_start: bool = False) -> list[list[int]]:
+    """[text] içinde kelimelerin geçtiği yerler: [başlangıç, bitiş) çiftleri, sıralı ve çakışmasız.
+
+    [word_start] ise yalnızca bir sözcüğün başında geçenler sayılır (içerik araması böyle eşleştirir).
+    """
     folded = fold(text)
     found: list[tuple[int, int]] = []
     for w in words:
         start = folded.find(w)
         while start >= 0 and w:
-            found.append((start, start + len(w)))
+            if not word_start or start == 0 or not (folded[start - 1].isalnum()):
+                found.append((start, start + len(w)))
             start = folded.find(w, start + len(w))
     found.sort()
     merged: list[list[int]] = []
@@ -373,6 +413,40 @@ def _word_text(data: bytes) -> str:
     return _docx_text(data)
 
 
+def _office_unlocked(data: bytes, kind: str) -> bytes:
+    """Parolalı Excel ve PowerPoint dosyaları aranamaz; Excel'in parolasız korumalı kitapları açılır."""
+    if not data.startswith(_OLE_MAGIC):
+        return data
+    try:
+        return summarize.unlock_office(data, kind)
+    except summarize.SummaryError as e:
+        if e.status_code == 423:
+            raise Encrypted() from e
+        raise
+
+
+def _excel_search_text(data: bytes, limit: int) -> str:
+    """Excel'in hücreleri (sayılar ve tarihler dahil), özetteki gibi; .xlsx okunamazsa yalnızca yazıları."""
+    data = _office_unlocked(data, "xlsx")
+    try:
+        return summarize.excel_text(data, limit)
+    except summarize.SummaryError:
+        if not data.startswith(b"PK"):
+            raise
+        return _xlsx_text(data)
+
+
+def _powerpoint_search_text(data: bytes) -> str:
+    """Slayt yazıları ve konuşmacı notları, özetteki gibi; .pptx okunamazsa XML'deki yazılar."""
+    data = _office_unlocked(data, "pptx")
+    try:
+        return summarize.powerpoint_text(data, labels=False)
+    except summarize.SummaryError:
+        if not data.startswith(b"PK"):
+            raise
+        return _pptx_text(data)
+
+
 def extract_text(data: bytes, kind: str) -> str:
     """Dosyanın düz metni. Parolalıysa [Encrypted], okunamazsa başka bir hata atar."""
     limit = settings.search_max_chars
@@ -387,9 +461,9 @@ def extract_text(data: bytes, kind: str) -> str:
     if kind == "odf":
         return _odf_text(data)
     if kind == "pptx":
-        return _pptx_text(data)
+        return _powerpoint_search_text(data)
     if kind == "xlsx":
-        return _xlsx_text(data)
+        return _excel_search_text(data, limit)
     if kind == "rtf":
         return _rtf_text(data)
     if kind == "epub":
@@ -437,9 +511,12 @@ def index_file(db: Session, file: File, storage: Storage | None) -> str | None:
                     content = text[: settings.search_max_chars]
                     status = INDEXED if content else EMPTY
     row = db.get(FileText, file.id) or FileText(file_id=file.id)
-    row.status = status
     row.content = content
     row.folded = fold(content)
+    row.words = words_of(row.folded)
+    if status == INDEXED and not row.words:
+        status = EMPTY
+    row.status = status
     row.truncated = truncated
     row.indexed_at = datetime.now(timezone.utc)
     db.add(row)
@@ -462,10 +539,32 @@ def index_in_background(bind, file_id: uuid.UUID, storage: Storage | None) -> No
         log.exception("Dosya aramaya eklenemedi: %s", file_id)
 
 
+def fill_missing_words(db: Session, limit: int) -> int:
+    """Kelime listesi olmayan dizinlenmiş dosyalara (tam metin aramasından önce dizinlenenler) listeyi yazar.
+
+    Metin zaten kayıtlı olduğu için dosya yeniden indirilmez. Metninde aranacak kelime olmayan dosya "boş" sayılır.
+    """
+    rows = db.scalars(
+        select(FileText).where(FileText.status == INDEXED, FileText.words == "", FileText.folded != "").limit(limit)
+    ).all()
+    for row in rows:
+        row.words = words_of(row.folded)
+        if not row.words:
+            row.status = EMPTY
+    if rows:
+        db.commit()
+    return len(rows)
+
+
 def backfill(db: Session, storage: Storage | None, limit: int) -> int:
-    """Henüz dizinlenmemiş hazır dosyalardan en çok [limit] tanesini dizinler; kaç dosya işlendiğini döner."""
-    if storage is None:
-        return 0
+    """Henüz dizinlenmemiş hazır dosyalardan en çok [limit] tanesini dizinler; kaç dosya işlendiğini döner.
+
+    Önce eski kayıtların eksik kelime listeleri tamamlanır; bunlar da sayıya eklenir.
+    """
+    budget = limit * 10
+    filled = fill_missing_words(db, budget)
+    if filled >= budget or storage is None:
+        return filled
     pending = db.scalars(
         select(File)
         .where(
@@ -475,7 +574,7 @@ def backfill(db: Session, storage: Storage | None, limit: int) -> int:
         .order_by(File.created_at.desc())
         .limit(limit)
     ).all()
-    done = 0
+    done = filled
     for file in pending:
         if index_file(db, file, storage) is not None:
             done += 1

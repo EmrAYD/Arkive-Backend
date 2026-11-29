@@ -1,9 +1,13 @@
-"""Arama: dosya ve klasör adlarında, dosyaların içinde."""
+"""Arama: dosya ve klasör adlarında, dosyaların içinde.
+
+İçerik araması PostgreSQL'de tam metin aramasıyla (tsvector + GIN dizini) yapılır: her kelime için o kelimeyle başlayan
+bir sözcük aranır ("rapor" -> "raporları"). Testlerdeki SQLite'ta aynı kural kelime listesinde LIKE ile uygulanır.
+"""
 import uuid
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import case, func, select
+from sqlalchemy import case, func, literal, literal_column, select
 from sqlalchemy.orm import Session
 
 from app import text_index
@@ -41,16 +45,32 @@ def _name_match(name: str, words: list[str]) -> tuple[int, list[list[int]]] | No
     return (0 if folded.startswith(words[0]) else 1), text_index.ranges(name, words)
 
 
-def _escape_like(word: str) -> str:
-    return word.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+_SEARCH_VECTOR = literal_column("file_texts.search_vector")
+_SIMPLE = literal_column("'simple'::regconfig")
+
+
+def _content_match(postgres: bool, words: list[str]) -> list:
+    """Her kelimeyle başlayan bir sözcüğü olan dosyalar."""
+    if postgres:
+        return [_SEARCH_VECTOR.op("@@")(func.to_tsquery(_SIMPLE, text_index.tsquery(words)))]
+    padded = literal(" ") + FileText.words + literal(" ")
+    return [padded.like(f"% {w}%") for w in words]
+
+
+def _snippet_start(postgres: bool, anchor: str):
+    """Parçanın başladığı yer: kelimenin bir sözcüğün başında ilk geçtiği yerin biraz öncesi."""
+    if postgres:
+        at_word = func.regexp_instr(FileText.folded, literal("\\m") + literal(anchor))
+        pos = case((at_word > 0, at_word), else_=func.strpos(FileText.folded, anchor))
+    else:
+        pos = func.instr(FileText.folded, anchor)
+    return case((pos > _SNIPPET_BEFORE, pos - _SNIPPET_BEFORE), else_=1)
 
 
 def _content_hits(db: Session, user: User, words: list[str], limit: int):
     """İçinde bütün kelimeler geçen dosyalar ve her biri için kelimenin geçtiği yerden bir parça."""
-    anchor = max(words, key=len)
-    find = func.strpos if db.get_bind().dialect.name == "postgresql" else func.instr
-    pos = find(FileText.folded, anchor)
-    start = case((pos > _SNIPPET_BEFORE, pos - _SNIPPET_BEFORE), else_=1)
+    postgres = db.get_bind().dialect.name == "postgresql"
+    start = _snippet_start(postgres, max(words, key=len))
     query = (
         select(File, start.label("start"), func.substr(FileText.content, start, _SNIPPET_LENGTH).label("snippet"),
                func.length(FileText.content).label("length"))
@@ -60,7 +80,7 @@ def _content_hits(db: Session, user: User, words: list[str], limit: int):
             File.status == "ready",
             File.deleted_at.is_(None),
             FileText.status == text_index.INDEXED,
-            *[FileText.folded.like(f"%{_escape_like(w)}%", escape="\\") for w in words],
+            *_content_match(postgres, words),
         )
         .order_by(File.created_at.desc())
         .limit(limit)
@@ -70,7 +90,7 @@ def _content_hits(db: Session, user: User, words: list[str], limit: int):
         prefix = "…" if first > 1 else ""
         suffix = "…" if first - 1 + len(snippet) < length else ""
         text = prefix + text + suffix
-        yield file, text, text_index.ranges(text, words)
+        yield file, text, text_index.ranges(text, words, word_start=True)
 
 
 @router.get("", response_model=list[SearchHitOut])

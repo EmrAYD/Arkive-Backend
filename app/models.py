@@ -236,7 +236,11 @@ class AIResult(Base):
 
 
 class FileText(Base):
-    """Arama için dosyadan çıkarılan metin. [folded] aramaya uygun hali; [content] ile harf harf aynı uzunluktadır."""
+    """Arama için dosyadan çıkarılan metin. [folded] aramaya uygun hali; [content] ile harf harf aynı uzunluktadır.
+
+    [words] sade metindeki kelimeler (her biri bir kez). PostgreSQL'de bundan `search_vector` (tsvector) sütunu üretilir
+    ve GIN dizinine konur (migration 0024); bu sütun yalnızca PostgreSQL'de vardır, modelde yoktur.
+    """
 
     __tablename__ = "file_texts"
 
@@ -246,6 +250,7 @@ class FileText(Base):
     status: Mapped[str] = mapped_column(String(16))
     content: Mapped[str] = mapped_column(Text, default="", server_default="")
     folded: Mapped[str] = mapped_column(Text, default="", server_default="")
+    words: Mapped[str] = mapped_column(Text, default="", server_default="")
     truncated: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     indexed_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()

@@ -237,3 +237,111 @@ def test_old_word_documents(client, storage, login_as, session_factory):
     enc = _upload(client, storage, "kilitli.doc", (DATA / "encrypted-rc4.doc").read_bytes(), "application/msword")
     assert _names(_search(client, "alt madde", "content")) == ["eski.doc"]
     assert _status(session_factory, enc["id"]) == text_index.ENCRYPTED
+
+
+def test_content_matches_words_that_start_with_the_query(client, storage, login_as):
+    login_as(uid="u1")
+    _upload(client, storage, "rapor.txt", "Yıllık raporları ve bütçeyi inceledik.".encode(), "text/plain")
+    hits = _search(client, "rapor", "content")
+    assert _names(hits) == ["rapor.txt"]
+    a, b = hits[0]["snippet_ranges"][0]
+    assert hits[0]["snippet"][a:b] == "rapor"
+    assert _search(client, "apor", "content") == []
+    assert _names(_search(client, "yillik butce", "content")) == ["rapor.txt"]
+    assert _names(_search(client, "bütçe-yıllık", "content")) == ["rapor.txt"]
+
+
+def test_highlights_only_word_starts():
+    assert text_index.ranges("bukucuk ve küçük", ["kucuk"], word_start=True) == [[11, 16]]
+    assert text_index.ranges("bukucuk ve küçük", ["kucuk"]) == [[2, 7], [11, 16]]
+
+
+def test_word_list_has_each_word_once_and_is_bounded(monkeypatch):
+    assert text_index.words_of("bir iki bir üç") == "bir iki üç"
+    assert text_index.words_of("a" * 101 + " kisa") == "kisa"
+    monkeypatch.setattr(text_index, "WORDS_MAX_BYTES", 10)
+    assert text_index.words_of("abcd efgh ijkl") == "abcd efgh"
+    assert text_index.tsquery(["rapor", "2026"]) == "'rapor':* & '2026':*"
+    assert text_index.terms("Bütçe-2026, rapor!") == ["butce", "2026", "rapor"]
+
+
+def _xlsx_with_numbers() -> bytes:
+    from datetime import datetime
+
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    wb.active.title = "Faturalar"
+    wb.active.append(["Fatura no", "Tutar", "Tarih"])
+    wb.active.append(["FT-48213", 1250.75, datetime(2026, 11, 28)])
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def _pptx_with_notes() -> bytes:
+    from pptx import Presentation
+
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[1])
+    slide.shapes.title.text = "Pazarlama planı"
+    slide.notes_slide.notes_text_frame.text = "Bütçeyi Ocak ayında onayla"
+    buf = io.BytesIO()
+    prs.save(buf)
+    return buf.getvalue()
+
+
+def test_excel_and_powerpoint_contents_are_searchable(client, storage, login_as, session_factory):
+    import gzip
+
+    login_as(uid="u1")
+    _upload(client, storage, "faturalar.xlsx", _xlsx_with_numbers())
+    _upload(client, storage, "sayim.xls", (DATA / "tablo.xls").read_bytes(), "application/vnd.ms-excel")
+    _upload(client, storage, "plan.pptx", _pptx_with_notes())
+    _upload(client, storage, "ders.ppt", gzip.decompress((DATA / "sunu.ppt.gz").read_bytes()))
+    locked = _upload(client, storage, "gizli.xls", (DATA / "parolali.xls").read_bytes())
+
+    expected = {
+        "48213": "faturalar.xlsx", "1250": "faturalar.xlsx", "faturalar": "faturalar.xlsx",
+        "kirmizi kalem": "sayim.xls", "kasim sayimi": "sayim.xls",
+        "pazarlama": "plan.pptx", "ocak": "plan.pptx",
+        "yiginlar": "ders.ppt", "tahtada": "ders.ppt",
+    }
+    for query, name in expected.items():
+        assert _names(_search(client, query, "content")) == [name], query
+    assert _status(session_factory, locked["id"]) == text_index.ENCRYPTED
+    assert _search(client, "konusmaci", "content") == []
+
+
+def test_rows_indexed_before_full_text_search_get_their_word_list(client, storage, login_as, session_factory):
+    login_as(uid="u1")
+    f = _upload(client, storage, "eski-not.txt", "Kütüphane kartı yenilenecek".encode(), "text/plain")
+    with session_factory() as db:
+        db.get(FileText, uuid.UUID(f["id"])).words = ""
+        db.commit()
+    assert _search(client, "kutuphane", "content") == []
+    with session_factory() as db:
+        assert text_index.backfill(db, None, 20) == 1
+        assert text_index.backfill(db, None, 20) == 0
+    assert _names(_search(client, "kutuphane", "content")) == ["eski-not.txt"]
+
+
+def test_text_without_words_counts_as_empty_and_does_not_stall_the_indexer(
+    client, storage, login_as, session_factory,
+):
+    login_as(uid="u1")
+    new = _upload(client, storage, "cizgi.txt", "★★★ --- ••• ___".encode(), "text/plain")
+    old = _upload(client, storage, "eski.txt", b"eski kayit", "text/plain")
+    assert _status(session_factory, new["id"]) == text_index.EMPTY
+    with session_factory() as db:
+        row = db.get(FileText, uuid.UUID(old["id"]))
+        row.folded, row.words = "--- !!!", ""
+        db.commit()
+        user = db.scalar(select(User))
+        db.add(File(user_id=user.id, name="bekleyen.txt", size=4, status="ready", storage_key="k/b"))
+        db.commit()
+        storage.contents["k/b"] = b"yeni"
+        assert text_index.backfill(db, storage, 20) == 2
+        assert text_index.backfill(db, storage, 20) == 0
+    assert _status(session_factory, old["id"]) == text_index.EMPTY
+    assert _names(_search(client, "yeni", "content")) == ["bekleyen.txt"]
