@@ -1031,7 +1031,7 @@ def test_word_family_is_one_kind():
         ("x.bin", "application/vnd.ms-word"), ("x.bin", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
     ]:
         assert summarize.kind_of(name, mime) == "docx", (name, mime)
-    assert summarize.kind_of("tablo.xls", "application/vnd.ms-excel") is None
+    assert summarize.kind_of("resim.png", "image/png") is None
     assert summarize.kind_of("macro.docm", None) is None
 
 
@@ -1338,10 +1338,11 @@ def test_office_kinds():
         ("x.bin", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "xlsx"),
         ("sunu.pptx", None, "pptx"), ("gosteri.ppsx", None, "pptx"), ("sablon.potx", None, "pptx"),
         ("x.bin", "application/vnd.openxmlformats-officedocument.presentationml.presentation", "pptx"),
+        ("eski.xls", None, "xlsx"), ("SABLON.XLT", None, "xlsx"), ("x.bin", "application/vnd.ms-excel", "xlsx"),
+        ("eski.ppt", None, "pptx"), ("gosteri.pps", None, "pptx"), ("x.bin", "application/vnd.ms-powerpoint", "pptx"),
+        ("liste.csv", "application/vnd.ms-excel", "text"),
     ]:
         assert summarize.kind_of(name, mime) == kind, (name, mime)
-    assert summarize.kind_of("eski.xls", "application/vnd.ms-excel") is None
-    assert summarize.kind_of("eski.ppt", "application/vnd.ms-powerpoint") is None
 
 
 def test_summarizes_excel_sheet_by_sheet(client, storage, login_as, llm):
@@ -1432,6 +1433,95 @@ def test_unreadable_office_files_are_422(client, storage, login_as, llm, name, d
     assert r.status_code == 422, r.text
     assert r.json()["detail"] == message
     assert llm == []
+
+
+def test_summarizes_legacy_xls_like_xlsx(client, storage, login_as, llm):
+    login_as(uid="u1")
+    fid = _ready_file(client, storage, "tablo.xls", (DATA / "tablo.xls").read_bytes(), "application/vnd.ms-excel")
+    r = client.post(f"/files/{fid}/summary")
+    assert r.status_code == 200, r.text
+    assert (
+        "# Satışlar\nÜrün | Adet | Tarih\nKırmızı kalem | 3 | 2026-11-28\nDefter | 0.1 | 0.3\n# Notlar\nKasım sonu sayımı"
+        in llm[-1][1]
+    )
+
+
+def test_encrypted_legacy_xls_password_flow(client, storage, login_as, llm, session_factory):
+    login_as(uid="u1")
+    fid = _ready_file(client, storage, "gizli.xls", (DATA / "parolali.xls").read_bytes())
+    r = client.post(f"/files/{fid}/summary")
+    assert r.status_code == 423 and _error_code(r) == "password_required"
+    r = client.post(f"/files/{fid}/summary", json={"password": "yanlis"})
+    assert r.status_code == 423 and _error_code(r) == "password_invalid"
+    assert llm == [] and _ai_rows(session_factory) == []
+    r = client.post(f"/files/{fid}/summary", json={"password": WORD_PASSWORD})
+    assert r.status_code == 200, r.text
+    assert "Kırmızı kalem | 3 | 2026-11-28" in llm[-1][1]
+
+
+def test_excel_default_password_opens_without_asking(monkeypatch):
+    import msoffcrypto
+    from msoffcrypto.exceptions import InvalidKeyError
+
+    tried = []
+
+    class Protected:
+        def __init__(self, _file):
+            self.key = None
+
+        def is_encrypted(self):
+            return True
+
+        def load_key(self, password):
+            tried.append(password)
+            if password != "VelvetSweatshop":
+                raise InvalidKeyError("yanlış")
+
+        def decrypt(self, out):
+            out.write(b"cozuldu")
+
+    monkeypatch.setattr(msoffcrypto, "OfficeFile", Protected)
+    ole = bytes.fromhex("D0CF11E0A1B11AE1") + b"\0" * 100
+    assert summarize.unlock(ole, "korumali.xls", None, None) == b"cozuldu"
+    with pytest.raises(summarize.SummaryError) as e:
+        summarize.unlock(ole, "korumali.ppt", None, None)
+    assert e.value.code == "password_required" and tried == ["VelvetSweatshop"]
+
+
+def test_summarizes_legacy_ppt_with_notes(client, storage, login_as, llm):
+    import gzip
+
+    login_as(uid="u1")
+    data = gzip.decompress((DATA / "sunu.ppt.gz").read_bytes())
+    fid = _ready_file(client, storage, "sunu.ppt", data, "application/vnd.ms-powerpoint")
+    r = client.post(f"/files/{fid}/summary")
+    assert r.status_code == 200, r.text
+    assert (
+        "# Slayt 1\nVeri Yapıları\nDördüncü hafta\nKonuşmacı notu: Giriş slaytı\n"
+        "# Slayt 2\nYığınlar\nLIFO düzeni\npush ve pop işlemleri\nKonuşmacı notu: Örnek kodu tahtada göster"
+    ) in llm[-1][1]
+
+
+def test_html_saved_as_xls_is_read_as_a_table(client, storage, login_as, llm):
+    login_as(uid="u1")
+    page = (
+        "<html><head><style>td{color:red}</style></head><body><table>"
+        "<tr><th>Tarih</th><th>Açıklama</th><th>Tutar</th></tr>"
+        "<tr><td>28.11.2026</td><td>Market &amp; fırın</td><td>-125,50</td></tr>"
+        "</table></body></html>"
+    )
+    fid = _ready_file(client, storage, "hesap-ozeti.xls", page.encode("utf-8"), "application/vnd.ms-excel")
+    r = client.post(f"/files/{fid}/summary")
+    assert r.status_code == 200, r.text
+    assert "Tarih | Açıklama | Tutar\n28.11.2026 | Market & fırın | -125,50" in llm[-1][1]
+    assert "color" not in llm[-1][1]
+
+
+def test_broken_legacy_ppt_is_422(client, storage, login_as, llm):
+    login_as(uid="u1")
+    fid = _ready_file(client, storage, "bozuk.ppt", (DATA / "tablo.xls").read_bytes())
+    r = client.post(f"/files/{fid}/summary")
+    assert r.status_code == 422 and r.json()["detail"] == summarize.POWERPOINT_UNREADABLE
 
 
 def test_office_file_that_unpacks_too_large_is_413(client, storage, login_as, llm, monkeypatch):

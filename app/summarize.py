@@ -16,7 +16,7 @@ from datetime import date, datetime, time, timedelta
 
 import httpx
 
-from app import legacy_doc
+from app import legacy_doc, legacy_ppt
 from app.config import settings
 
 log = logging.getLogger(__name__)
@@ -37,13 +37,15 @@ _DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.doc
 _WORD_MIMES = {_DOCX_MIME, "application/msword", "application/vnd.ms-word"}
 _WORD_EXT = {"docx", "doc", "dot"}
 _EXCEL_MIMES = {
+    "application/vnd.ms-excel",
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     "application/vnd.openxmlformats-officedocument.spreadsheetml.template",
     "application/vnd.ms-excel.sheet.macroenabled.12",
     "application/vnd.ms-excel.template.macroenabled.12",
 }
-_EXCEL_EXT = {"xlsx", "xlsm", "xltx", "xltm"}
+_EXCEL_EXT = {"xlsx", "xlsm", "xltx", "xltm", "xls", "xlt"}
 _POWERPOINT_MIMES = {
+    "application/vnd.ms-powerpoint",
     "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     "application/vnd.openxmlformats-officedocument.presentationml.slideshow",
     "application/vnd.openxmlformats-officedocument.presentationml.template",
@@ -51,7 +53,9 @@ _POWERPOINT_MIMES = {
     "application/vnd.ms-powerpoint.slideshow.macroenabled.12",
     "application/vnd.ms-powerpoint.template.macroenabled.12",
 }
-_POWERPOINT_EXT = {"pptx", "pptm", "ppsx", "ppsm", "potx", "potm"}
+_POWERPOINT_EXT = {"pptx", "pptm", "ppsx", "ppsm", "potx", "potm", "ppt", "pps", "pot"}
+
+_EXCEL_DEFAULT_PASSWORD = "VelvetSweatshop"
 
 OFFICE_MAX_UNPACKED_BYTES = 300 * 1024 * 1024
 
@@ -65,11 +69,11 @@ SYSTEM_PROMPT = (
 
 
 UNSUPPORTED_MESSAGE = (
-    "Bu dosya türü özetlenemiyor. Metin, PDF, Word (DOCX, DOC), Excel (XLSX) ve PowerPoint (PPTX) dosyaları "
-    "özetlenebilir."
+    "Bu dosya türü özetlenemiyor. Metin, PDF, Word (DOCX, DOC), Excel (XLSX, XLS) ve PowerPoint (PPTX, PPT) "
+    "dosyaları özetlenebilir."
 )
-EXCEL_UNREADABLE = "Excel dosyası okunamadı (bozuk olabilir ya da eski .xls biçiminde)."
-POWERPOINT_UNREADABLE = "PowerPoint sunusu okunamadı (bozuk olabilir ya da eski .ppt biçiminde)."
+EXCEL_UNREADABLE = "Excel dosyası okunamadı (bozuk olabilir)."
+POWERPOINT_UNREADABLE = "PowerPoint sunusu okunamadı (bozuk olabilir)."
 TOO_LARGE_MESSAGE = "Dosya özetlenemeyecek kadar büyük."
 
 TRUNCATED_NOTE = "\n\n(Dosya çok uzun olduğu için yalnızca ilk bölümü özetlendi.)"
@@ -157,18 +161,32 @@ def enabled_kinds() -> set[str]:
 
 
 def kind_of(name: str, mime_type: str | None) -> str | None:
-    """Dosyanın türü: "pdf", "docx", "xlsx", "pptx" ya da "text"; desteklenmiyorsa None."""
+    """Dosyanın türü: "pdf", "docx" (eski .doc da), "xlsx" (.xls da), "pptx" (.ppt da) ya da "text".
+
+    Önce uzantıya, tanınmazsa türe bakılır; böylece ör. Excel türüyle gelen .csv düz metin sayılır.
+    Desteklenmiyorsa None.
+    """
     mime = (mime_type or "").lower()
     ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
-    if mime == "application/pdf" or ext == "pdf":
+    if ext == "pdf":
         kind = "pdf"
-    elif mime in _WORD_MIMES or ext in _WORD_EXT:
+    elif ext in _WORD_EXT:
         kind = "docx"
-    elif mime in _EXCEL_MIMES or ext in _EXCEL_EXT:
+    elif ext in _EXCEL_EXT:
         kind = "xlsx"
-    elif mime in _POWERPOINT_MIMES or ext in _POWERPOINT_EXT:
+    elif ext in _POWERPOINT_EXT:
         kind = "pptx"
-    elif mime.startswith("text/") or ext in _TEXT_EXT:
+    elif ext in _TEXT_EXT:
+        kind = "text"
+    elif mime == "application/pdf":
+        kind = "pdf"
+    elif mime in _WORD_MIMES:
+        kind = "docx"
+    elif mime in _EXCEL_MIMES:
+        kind = "xlsx"
+    elif mime in _POWERPOINT_MIMES:
+        kind = "pptx"
+    elif mime.startswith("text/"):
         kind = "text"
     else:
         return None
@@ -306,7 +324,7 @@ def unlock(data: bytes, name: str, mime_type: str | None, password: str | None) 
     if kind == "docx":
         return _unlock_docx(data, password)
     if kind in ("xlsx", "pptx"):
-        return _unlock_office(data, password, _ENCRYPTED_UNREADABLE[kind])
+        return unlock_office(data, kind, password)
     return data
 
 
@@ -346,8 +364,12 @@ def _unlock_docx(data: bytes, password: str | None) -> bytes:
     return _unlock_office(data, password, _ENCRYPTED_UNREADABLE["docx"])
 
 
-def _unlock_office(data: bytes, password: str | None, unreadable: str) -> bytes:
-    """Parolalı Office dosyasını (Word, Excel, PowerPoint) bellekte çözer; şifresizse olduğu gibi verir."""
+def _unlock_office(data: bytes, password: str | None, unreadable: str, excel: bool = False) -> bytes:
+    """Parolalı Office dosyasını (Word, Excel, PowerPoint; yeni ve eski biçim) bellekte çözer; şifresizse aynen verir.
+
+    Excel, parola istemeden açılan korumalı kitapları "VelvetSweatshop" parolasıyla şifreler; bu dosyalar parola
+    sorulmadan açılır.
+    """
     if not data.startswith(_OLE_MAGIC):
         return data
     import msoffcrypto
@@ -357,12 +379,14 @@ def _unlock_office(data: bytes, password: str | None, unreadable: str) -> bytes:
         office = msoffcrypto.OfficeFile(io.BytesIO(data))
         if not office.is_encrypted():
             return data
+        if not password and excel:
+            try:
+                return _decrypted(office, _EXCEL_DEFAULT_PASSWORD)
+            except InvalidKeyError:
+                office = msoffcrypto.OfficeFile(io.BytesIO(data))
         if not password:
             raise _password_error(None)
-        office.load_key(password=password)
-        out = io.BytesIO()
-        office.decrypt(out)
-        return out.getvalue()
+        return _decrypted(office, password)
     except SummaryError:
         raise
     except InvalidKeyError:
@@ -372,6 +396,18 @@ def _unlock_office(data: bytes, password: str | None, unreadable: str) -> bytes:
     except Exception as e:  # noqa: BLE001
         log.info("Şifreli Office belgesi çözülemedi: %s", type(e).__name__)
         raise SummaryError(422, unreadable) from e
+
+
+def unlock_office(data: bytes, kind: str, password: str | None = None) -> bytes:
+    """Excel ("xlsx") ya da PowerPoint ("pptx") dosyasını parolayla çözer; şifresizse aynen verir. Arama da kullanır."""
+    return _unlock_office(data, password, _ENCRYPTED_UNREADABLE[kind], excel=kind == "xlsx")
+
+
+def _decrypted(office, password: str) -> bytes:
+    office.load_key(password=password)
+    out = io.BytesIO()
+    office.decrypt(out)
+    return out.getvalue()
 
 
 def _unlock_legacy_doc(data: bytes, password: str | None) -> bytes:
@@ -454,15 +490,38 @@ def _cell_text(value) -> str:
         if value.time() == time(0, 0):
             return value.date().isoformat()
         return value.isoformat(sep=" ", timespec="minutes")
-    if isinstance(value, (date, time)):
+    if isinstance(value, time):
+        return value.isoformat(timespec="minutes")
+    if isinstance(value, date):
         return value.isoformat()
     if isinstance(value, timedelta):
         return str(value)
     return " ".join(str(value).split())
 
 
-def _excel_text(data: bytes) -> str:
-    """Excel çalışma kitabının sayfaları; her satır hücreleri " | " ile ayrılmış tek satırdır."""
+def excel_text(data: bytes, limit: int | None = None) -> str:
+    """Excel çalışma kitabının sayfaları; her satır hücreleri " | " ile ayrılmış tek satırdır.
+
+    Türü içerikten anlar: eski .xls (OLE), yeni .xlsx (zip) ya da .xls adıyla kaydedilmiş HTML/XML tablo. [limit]
+    karakteri geçince okumayı bırakır (varsayılan SUMMARY_MAX_CHARS). Arama da bunu kullanır.
+    """
+    limit = settings.summary_max_chars if limit is None else limit
+    if data.startswith(_OLE_MAGIC):
+        return _xls_text(data, limit)
+    if not data.startswith(b"PK"):
+        markup = _markup_table_text(data)
+        if markup is not None:
+            return markup
+    return _xlsx_text(data, limit)
+
+
+def _add_line(lines: list[str], line: str, size: int) -> int:
+    """Satırı ekler, metnin yeni uzunluğunu döner."""
+    lines.append(line)
+    return size + len(line) + 1
+
+
+def _xlsx_text(data: bytes, limit: int) -> str:
     from openpyxl import load_workbook
 
     _check_unpacked_size(data, EXCEL_UNREADABLE)
@@ -483,16 +542,95 @@ def _excel_text(data: bytes) -> str:
                     cells.pop()
                 if not cells:
                     continue
-                line = " | ".join(cells)
-                lines.append(line)
-                size += len(line) + 1
-                if size > settings.summary_max_chars:
+                size = _add_line(lines, " | ".join(cells), size)
+                if size > limit:
                     return "\n".join(lines)
     except Exception as e:  # noqa: BLE001
         log.info("Excel dosyası okunamadı: %s", type(e).__name__)
         raise SummaryError(422, EXCEL_UNREADABLE) from e
     finally:
         workbook.close()
+    return "\n".join(lines)
+
+
+def _xls_cell_text(cell, datemode: int) -> str:
+    import xlrd
+
+    if cell.ctype == xlrd.XL_CELL_DATE:
+        try:
+            value = xlrd.xldate.xldate_as_datetime(cell.value, datemode)
+        except (ValueError, OverflowError, xlrd.xldate.XLDateError):
+            return _cell_text(cell.value)
+        return _cell_text(value.time() if cell.value < 1 else value)
+    if cell.ctype == xlrd.XL_CELL_BOOLEAN:
+        return _cell_text(bool(cell.value))
+    if cell.ctype == xlrd.XL_CELL_ERROR:
+        return xlrd.error_text_from_code.get(cell.value, "#ERR")
+    if cell.ctype == xlrd.XL_CELL_NUMBER:
+        return _cell_text(float(cell.value))
+    return _cell_text(cell.value or None)
+
+
+def _xls_text(data: bytes, limit: int) -> str:
+    """Eski Excel (.xls, Excel 95-2003) kitabı; biçim .xlsx ile aynıdır."""
+    import xlrd
+
+    lines: list[str] = []
+    size = 0
+    try:
+        book = xlrd.open_workbook(file_contents=data, on_demand=True, logfile=io.StringIO())
+    except Exception as e:  # noqa: BLE001
+        log.info("Eski Excel dosyası açılamadı: %s", type(e).__name__)
+        raise SummaryError(422, EXCEL_UNREADABLE) from e
+    try:
+        for index in range(book.nsheets):
+            sheet = book.sheet_by_index(index)
+            lines.append(f"# {sheet.name}")
+            for row in range(sheet.nrows):
+                cells = [_xls_cell_text(cell, book.datemode) for cell in sheet.row(row)]
+                while cells and not cells[-1]:
+                    cells.pop()
+                if not cells:
+                    continue
+                size = _add_line(lines, " | ".join(cells), size)
+                if size > limit:
+                    return "\n".join(lines)
+            book.unload_sheet(index)
+    except Exception as e:  # noqa: BLE001
+        log.info("Eski Excel dosyası okunamadı: %s", type(e).__name__)
+        raise SummaryError(422, EXCEL_UNREADABLE) from e
+    finally:
+        book.release_resources()
+    return "\n".join(lines)
+
+
+_MARKUP_START = re.compile(rb"^\s*<", re.S)
+_MARKUP_ROW_END = re.compile(r"</(tr|row)\s*>", re.I)
+_MARKUP_CELL_END = re.compile(r"</(td|th|cell)\s*>", re.I)
+_MARKUP_DROP = re.compile(r"<(script|style|head)\b.*?</\1\s*>|<!--.*?-->", re.S | re.I)
+_MARKUP_TAG = re.compile(r"<[^>]*>")
+
+
+def _markup_table_text(data: bytes) -> str | None:
+    """.xls adıyla kaydedilmiş HTML ya da XML (Excel 2003 XML) tablo: her satır hücreleri " | " ile ayrılmış.
+
+    Bankaların ve resmi sitelerin "Excel'e aktar" dosyaları çoğu zaman böyledir. İşaretleme değilse None.
+    """
+    head = data[:3].removeprefix(b"\xef\xbb\xbf") + data[3:1024]
+    if not _MARKUP_START.match(head):
+        return None
+    import html
+
+    text = _MARKUP_DROP.sub(" ", _decode(data))
+    text = _MARKUP_CELL_END.sub(" | ", _MARKUP_ROW_END.sub("\n", text))
+    text = html.unescape(_MARKUP_TAG.sub(" ", text))
+    lines = []
+    for line in text.split("\n"):
+        cells = [" ".join(c.split()) for c in line.split(" | ")]
+        while cells and not cells[-1]:
+            cells.pop()
+        if cells:
+            lines.append(" | ".join(cells))
     return "\n".join(lines)
 
 
@@ -536,29 +674,55 @@ def _shape_lines(shapes) -> Iterator[str]:
                 yield title
 
 
-def _powerpoint_text(data: bytes) -> str:
-    """Sunudaki slaytların yazıları ve konuşmacı notları, slayt sırasıyla."""
-    from pptx import Presentation
+def powerpoint_text(data: bytes, labels: bool = True) -> str:
+    """Sunudaki slaytların yazıları ve konuşmacı notları, slayt sırasıyla. Eski .ppt'yi içerikten anlar.
 
-    _check_unpacked_size(data, POWERPOINT_UNREADABLE)
+    [labels] False ise "# Slayt 1" başlıkları ve "Konuşmacı notu:" öneki yazılmaz; arama bunu kullanır.
+    """
     language = current_summary_language()
     slide_word = _SLIDE_WORDS.get(language, _SLIDE_WORDS["tr"])
     notes_word = _NOTES_WORDS.get(language, _NOTES_WORDS["tr"])
+    slides = _ppt_slides(data) if data.startswith(_OLE_MAGIC) else _pptx_slides(data)
     lines: list[str] = []
+    for number, (texts, notes) in enumerate(slides, start=1):
+        if labels:
+            lines.append(f"# {slide_word} {number}")
+        lines.extend(texts)
+        if notes:
+            lines.append(f"{notes_word}: {notes}" if labels else notes)
+    return "\n".join(lines)
+
+
+def _pptx_slides(data: bytes) -> list[tuple[list[str], str]]:
+    """Yeni biçim sununun slaytları: (yazılar, konuşmacı notu)."""
+    from pptx import Presentation
+
+    _check_unpacked_size(data, POWERPOINT_UNREADABLE)
+    slides: list[tuple[list[str], str]] = []
     try:
         presentation = Presentation(io.BytesIO(_as_presentation(data)))
-        for number, slide in enumerate(presentation.slides, start=1):
-            lines.append(f"# {slide_word} {number}")
-            lines.extend(_shape_lines(slide.shapes))
+        for slide in presentation.slides:
+            notes = ""
             if slide.has_notes_slide:
                 frame = slide.notes_slide.notes_text_frame
                 notes = frame.text.replace("\v", "\n").strip() if frame is not None else ""
-                if notes:
-                    lines.append(f"{notes_word}: {notes}")
+            slides.append((list(_shape_lines(slide.shapes)), notes))
     except Exception as e:  # noqa: BLE001
         log.info("PowerPoint sunusu okunamadı: %s", type(e).__name__)
         raise SummaryError(422, POWERPOINT_UNREADABLE) from e
-    return "\n".join(lines)
+    return slides
+
+
+def _ppt_slides(data: bytes) -> list[tuple[list[str], str]]:
+    """Eski PowerPoint (.ppt, PowerPoint 97-2003) sunusunun slaytları: (yazılar, konuşmacı notu)."""
+    try:
+        slides = legacy_ppt.read_slides(data)
+    except legacy_ppt.EncryptedPpt as e:
+        raise SummaryError(422, _ENCRYPTED_UNREADABLE["pptx"]) from e
+    except legacy_ppt.LegacyPptError as e:
+        log.info("Eski PowerPoint sunusu okunamadı: %s", e)
+        raise SummaryError(422, POWERPOINT_UNREADABLE) from e
+    return [(slide.texts, "\n".join(slide.notes)) for slide in slides]
 
 
 def extract(data: bytes, name: str, mime_type: str | None) -> Extracted:
@@ -573,9 +737,9 @@ def extract(data: bytes, name: str, mime_type: str | None) -> Extracted:
     elif kind == "docx":
         result = Extracted(text=_word_text(data))
     elif kind == "xlsx":
-        result = Extracted(text=_excel_text(data))
+        result = Extracted(text=excel_text(data))
     elif kind == "pptx":
-        result = Extracted(text=_powerpoint_text(data))
+        result = Extracted(text=powerpoint_text(data))
     else:
         result = Extracted(text=_decode(data))
     text = re.sub(r"[ \t]+", " ", result.text)

@@ -100,14 +100,12 @@ _EN: dict[str, str] = {
     "Bu dosya için süren bir özetleme yok.": "There is no summary in progress for this file.",
     "Özetleme iptal edildi.": "Summarizing was cancelled.",
     "Özetleme sırasında beklenmeyen bir hata oluştu.": "An unexpected error occurred while summarizing.",
-    "Bu dosya türü özetlenemiyor. Metin, PDF, Word (DOCX, DOC), Excel (XLSX) ve PowerPoint (PPTX) dosyaları "
-    "özetlenebilir.":
-        "This file type can't be summarized. Text, PDF, Word (DOCX, DOC), Excel (XLSX) and PowerPoint (PPTX) files "
-        "can be summarized.",
-    "Excel dosyası okunamadı (bozuk olabilir ya da eski .xls biçiminde).":
-        "Couldn't read the Excel file (it may be corrupt or in the old .xls format).",
-    "PowerPoint sunusu okunamadı (bozuk olabilir ya da eski .ppt biçiminde).":
-        "Couldn't read the PowerPoint presentation (it may be corrupt or in the old .ppt format).",
+    "Bu dosya türü özetlenemiyor. Metin, PDF, Word (DOCX, DOC), Excel (XLSX, XLS) ve PowerPoint (PPTX, PPT) "
+    "dosyaları özetlenebilir.":
+        "This file type can't be summarized. Text, PDF, Word (DOCX, DOC), Excel (XLSX, XLS) and PowerPoint (PPTX, PPT) "
+        "files can be summarized.",
+    "Excel dosyası okunamadı (bozuk olabilir).": "Couldn't read the Excel file (it may be corrupt).",
+    "PowerPoint sunusu okunamadı (bozuk olabilir).": "Couldn't read the PowerPoint presentation (it may be corrupt).",
     "Şifreli Excel dosyası okunamadı (bozuk ya da desteklenmeyen şifreleme).":
         "Couldn't read the encrypted Excel file (corrupt or unsupported encryption).",
     "Şifreli PowerPoint sunusu okunamadı (bozuk ya da desteklenmeyen şifreleme).":
