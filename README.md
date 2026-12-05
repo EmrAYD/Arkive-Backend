@@ -8,9 +8,10 @@ Arkive Android uygulamasının sunucusu. Kullanıcıların klasörlerini, dosyal
 | API | Python 3.14, FastAPI, Uvicorn |
 | Veritabanı | PostgreSQL 18, SQLAlchemy 2, Alembic |
 | İçerik araması | PostgreSQL tam metin araması (`tsvector` + GIN dizini) |
+| Görsel arama | EmbeddingGemma 2 (backend içinde, işlemcide) + pgvector (`vector(768)` + HNSW dizini) |
 | Dosya depolama | RustFS (S3 uyumlu) |
 | Kimlik doğrulama | Firebase Authentication (ID token) |
-| Bulut özetleme | Kendi bilgisayarımızda çalışan model: llama.cpp `llama-server` + Qwen3.5-9B |
+| Bulut özetleme | Kendi bilgisayarımızda çalışan model: llama.cpp `llama-server` + Gemma 4 26B A4B |
 
 Dosyalar backend'den geçmez: uygulama dosyayı imzalı adresle doğrudan RustFS'e yükler ve oradan indirir. Backend yalnızca
 kuralları denetler ve kayıtları tutar.
@@ -27,6 +28,7 @@ kuralları denetler ve kayıtları tutar.
 - [Klasörler](#klasörler)
 - [Çöp kutusu](#çöp-kutusu)
 - [Arama](#arama)
+- [Görsel arama](#görsel-arama)
 - [API uçları](#api-uçları)
 - [Veritabanı](#veritabanı)
 - [Testler](#testler)
@@ -38,8 +40,9 @@ kuralları denetler ve kayıtları tutar.
 |---|---|---|
 | Python | 3.14 | python.org'dan kurulurken "Add python.exe to PATH" işaretlenmeli |
 | PostgreSQL | 18 | Windows kurulumu pgAdmin'i ve migration 0023'ün açtığı `pg_trgm` eklentisini de getirir |
+| pgvector | 0.8 ve sonrası | PostgreSQL eklentisi; migration 0025 açar. Windows kurulumuyla gelmez, ayrıca kurulur ([Görsel arama](#görsel-arama)) |
 | RustFS | güncel sürüm | GitHub'daki `rustfs-windows-x86_64-<sürüm>.zip` içindeki `rustfs.exe` |
-| llama.cpp | güncel sürüm | Yalnızca bulut özeti için; `llama-server.exe` |
+| llama.cpp | Nisan 2026 ve sonrası | Yalnızca bulut özeti için; Windows CUDA sürümündeki `llama-server.exe` (Gemma 4 desteği 2 Nisan 2026'da eklendi) |
 | Firebase projesi | | Uygulamanın kullandığı proje; backend'e yalnızca proje kimliği gerekir |
 
 Komutlar Windows PowerShell içindir ve `backend` klasöründe çalıştırılır. Sanal ortamı "activate" etmeye gerek yoktur;
@@ -131,8 +134,11 @@ Ayarlar `backend\.env` dosyasından okunur (`app/config.py`). Yalnızca ilk ikis
 | `LLM_BASE_URL` | boş | OpenAI uyumlu adres, ör. `http://127.0.0.1:8080/v1`. Boşsa özet ucu 503 döner |
 | `LLM_MODEL` | boş | `llama-server`'daki `--alias` değeri |
 | `LLM_API_KEY` | boş | Gerekmiyorsa boş |
-| `LLM_TIMEOUT_SECONDS` | `120` | Tek model çağrısının en uzun süresi |
-| `LLM_CONCURRENCY` | `4` | Aynı anda gönderilen istek; `llama-server`'ın `-np` değeriyle aynı olmalı |
+| `LLM_TIMEOUT_SECONDS` | `300` | Model yanıtında iki parça arasında beklenen en uzun süre |
+| `LLM_CONCURRENCY` | `1` | Aynı anda gönderilen istek; `llama-server`'ın `-np` değeriyle aynı olmalı |
+| `LLM_TEMPERATURE` | `0.3` | Örnekleme sıcaklığı; düşük değer belgeye daha sadık özet yazdırır |
+| `LLM_TOP_P` / `LLM_TOP_K` | `0.8` / `20` | Örnekleme sınırları |
+| `LLM_PRESENCE_PENALTY` | `0.3` | Tekrarı azaltır |
 | `LLM_VISION` | `true` | Model görsel okuyamıyorsa `false`; o zaman yazısız PDF'ler 422 döner |
 | `SUMMARY_FILE_KINDS` | `text,pdf,docx,xlsx,pptx` | Özetlenen türler; birini kapatmak için listeden çıkarın. `docx` eski .doc'u, `xlsx` eski .xls'i, `pptx` eski .ppt'yi de kapsar |
 | `SUMMARY_MAX_FILE_BYTES` | 25 MB | Bundan büyük dosya özetlenmez (413) |
@@ -151,6 +157,23 @@ Ayarlar `backend\.env` dosyasından okunur (`app/config.py`). Yalnızca ilk ikis
 | `SEARCH_INDEX_INTERVAL_SECONDS` | `300` | Okunacak dosya kalmayınca yeniden bakma aralığı |
 | `PLAN_SWITCH_ENABLED` | `true` | Ödemesiz plan değiştirme (`POST /me/plan`); gerçek ödeme gelince `false` |
 | `TRASH_PURGE_INTERVAL_SECONDS` | `3600` | Süresi dolan çöp öğelerinin silinme aralığı |
+
+**Görsel arama** ([Görsel arama](#görsel-arama))
+
+| Ayar | Varsayılan | Açıklama |
+|---|---|---|
+| `VISUAL_INDEX_ENABLED` | `false` | `true` ise görseller arka planda vektöre çevrilir; `requirements-visual.txt` kurulu olmalı |
+| `VISUAL_MODEL` | `google/embeddinggemma-2` | Hugging Face model adı ya da indirilmiş modelin klasörü |
+| `VISUAL_DEVICE` | `cpu` | `cuda` ekran kartını kullanır (CUDA'lı torch gerekir); kart özet modeline bırakılsın diye işlemci |
+| `VISUAL_BATCH_SIZE` | `8` | Modele bir seferde verilen resim |
+| `VISUAL_INDEX_BATCH` | `5` | Arka planda bir turda işlenen dosya |
+| `VISUAL_INDEX_INTERVAL_SECONDS` | `120` | İşlenecek dosya kalmayınca yeniden bakma aralığı |
+| `VISUAL_MAX_FILE_BYTES` | 300 MB | Bundan büyük dosyanın görsellerine bakılmaz |
+| `VISUAL_MAX_PAGES` | `30` | Bir PDF'ten vektöre çevrilen en çok sayfa |
+| `VISUAL_MAX_IMAGES` | `40` | Bir belgeden vektöre çevrilen en çok resim |
+| `VISUAL_IMAGE_MAX_SIDE` | `1024` | Resimler modele verilmeden önce uzun kenarı bu kadar piksele küçültülür |
+| `VISUAL_VIDEO_INTERVAL_SECONDS` | `5` | Videodan kaç saniyede bir kare alınacağı |
+| `VISUAL_VIDEO_MAX_FRAMES` | `60` | Bir videodan en çok kare; uzun videolarda aralık buna göre büyür |
 
 ## Uygulamadan bağlanma
 
@@ -173,29 +196,55 @@ Ayarlar `backend\.env` dosyasından okunur (`app/config.py`). Yalnızca ilk ikis
 Özetler kendi bilgisayarımızda çalışan modelle yazılır; dosyalar dışarıdaki bir servise gönderilmez. Backend, OpenAI
 uyumlu `/chat/completions` ucu sunan her sunucuyla çalışır.
 
+### Model
+
+Gemma 4 26B A4B (Google, Apache 2.0): 25,2 milyar parametreli bir uzmanlar karışımı (MoE) modeli; her kelimede yalnızca
+~3,8 milyarı çalışır. Görselleri de okur, 140'tan fazla dili destekler. Ekran kartına tamamı sığmasa da uzman ağırlıkları
+RAM'de tutulunca 6 GB'lık kartta çalışır. Neden bu modelin seçildiği proje raporundaki model karşılaştırmasındadır.
+
 ### Modeli başlatma
 
-`C:\llama` klasöründeki `llama-server.exe` ile (ilk çalıştırmada model Hugging Face'ten iner):
+Model backend'den ayrı, masaüstündeki bir `.bat` dosyasıyla başlatılır (ilk çalıştırmada model ve görselleri okuyan kısmı
+Hugging Face'ten iner, yaklaşık 18 GB; sonraki açılışlarda bilgisayardaki kopya kullanılır):
 
 ```bat
 @echo off
 cd /d C:\llama
-.\llama-server -hf unsloth/Qwen3.5-9B-GGUF:UD-Q4_K_XL --alias qwen3.5-9b -c 16384 -np 2 -fa on -ctk q8_0 -ctv q8_0 --reasoning off -t 6 --no-mmproj-offload -fitt 256 --host 127.0.0.1 --port 8080
+
+.\llama-server -hf unsloth/gemma-4-26B-A4B-it-GGUF:UD-Q4_K_XL --alias gemma-4-26b-a4b -c 16384 -np 1 -ngl 99 --cpu-moe -fa on -ctk q8_0 -ctv q8_0 --reasoning off -t 6 --no-mmap --host 127.0.0.1 --port 8080
 pause
 ```
 
-Bu ayarlar RTX 3050 6 GB + 32 GB RAM'li bilgisayar için seçildi: görsel okuyan kısım (mmproj) işlemcide çalışır, ekran
-kartında yer kalmazsa katmanlar otomatik olarak işlemciye kayar. `--host 127.0.0.1` modeli yalnızca aynı bilgisayardaki
-backend'e açar.
+| Seçenek | Neden |
+|---|---|
+| `--host 127.0.0.1` | Model yalnızca bu bilgisayardaki backend'e açık; telefondan ya da ağdan erişilemez |
+| `-ngl 99 --cpu-moe` | Dikkat katmanları ekran kartında (~3 GB), uzman ağırlıkları RAM'de; 6 GB'lık karta sığmanın yolu |
+| `-c 16384 -np 1` | Tek istek, 16 bin token bağlam; `.env`'deki `LLM_CONCURRENCY=1` ile aynı |
+| `-fa on -ctk q8_0 -ctv q8_0` | Bağlam belleğini küçültür |
+| `--reasoning off` | Düşünme modu kapalı (backend de her istekte kapatır) |
+| `--no-mmap` | Modeli başta RAM'e yükler; uzmanlar RAM'den okunduğu için daha hızlı |
+| `-t 6` | i7-13620H'nin 6 performans çekirdeği |
+
+Bu ayarlar RTX 3050 6 GB + 32 GB RAM'li bilgisayar için seçildi; model RAM'de ~17 GB yer tutar, Android Studio ve
+emülatör aynı anda açıkken bellek sıkışabilir.
+
+| Ne zaman | Ne yapılır |
+|---|---|
+| Ekran kartında yer kalıyor (Görev Yöneticisi > Performans > GPU) | `--cpu-moe` yerine `--n-cpu-moe 20`: ilk 20 katmanın uzmanları RAM'de kalır, kalanı karta geçer, model hızlanır. Sayı küçüldükçe karta daha çok yük biner |
+| Görsel kısım ekran kartına sığmıyor | Komuta `--no-mmproj-offload` ekleyin (görseller işlemcide okunur, daha yavaş) |
+| Bellek yetmiyor | `-c 8192` |
 
 `.env`:
 
 ```
 LLM_BASE_URL=http://127.0.0.1:8080/v1
-LLM_MODEL=qwen3.5-9b
-LLM_CONCURRENCY=2
+LLM_MODEL=gemma-4-26b-a4b
+LLM_CONCURRENCY=1
+LLM_TIMEOUT_SECONDS=300
 LLM_VISION=true
 ```
+
+Daha önce başka modelle yazılmış özetler değişmez; yeni özetler Gemma 4 ile yazılır.
 
 ### Nasıl çalışır
 
@@ -337,6 +386,67 @@ Yükleme üç adımdır: `POST /files/init` → uygulama dosyayı imzalı adrese
   okunur.
 - `pg_trgm` eklentisi artık aramada kullanılmaz. Migration 0023 açtığı için kurulu kalır; zararı yoktur.
 
+## Görsel arama
+
+"Köpek olan dosyaları getir" gibi aramalar için dosyalardaki görseller vektöre çevrilip `file_vectors` tablosuna yazılır.
+Model (EmbeddingGemma 2, Google, Apache 2.0) metni ve görseli aynı uzaya çevirir: "köpek" sorgusunun vektörü köpek
+görünen parçaların vektörlerine yakın düşer. Model backend'in içinde, bu bilgisayarda çalışır; dosyalar dışarı gönderilmez.
+Bu aşamada yalnızca vektörler üretilir; bunları kullanan arama ucu sonraki aşamada eklenecek.
+
+| Tür | Vektöre çevrilenler | `kind` / `position` |
+|---|---|---|
+| Resim (`.jpg`, `.png`, `.webp`, `.gif`, `.bmp`, `.tif`, `.heic`, `.avif`) | Resmin kendisi (döndürme bilgisine göre çevrilmiş) | `image` / boş |
+| PDF | Sayfanın en az %5'ini resim kaplayan sayfalar (fotoğraflı ya da taranmış); yalnızca yazı olan sayfalar atlanır | `page` / sayfa no |
+| Word, PowerPoint, Excel (eski `.doc`, `.ppt`, `.xls` dahil), OpenDocument, EPUB | Belgedeki resimler; simgeler (64 pikselden küçük) ve önizleme resmi atlanır, aynı resim bir kez | `embedded` / sıra |
+| Video (`.mp4`, `.mov`, `.mkv`, `.webm`, `.avi`, `.3gp` ve benzerleri) | 5 saniyede bir kare (en çok 60; uzun videolarda aralık büyür) | `frame` / saniye |
+
+- Eski Office dosyalarında (`.doc`, `.ppt`, `.xls`) JPEG, PNG, TIFF ve BMP resimler okunur; EMF / WMF çizimleri
+  atlanır. Biçime dosya adından değil içerikten bakılır: `.doc` adlı bir `.docx` da okunur. SVG şimdilik vektöre
+  çevrilmez.
+- Migration 0026, daha önce "desteklenmiyor" (`unsupported`) diye kaydedilen dosyaların durum satırlarını siler; eski
+  Office dosyaları böylece yeniden işlenir. Hala desteklenmeyen dosyalar, içleri açılmadan yeniden `unsupported` olur.
+- Vektöre çevrilecek bir şey yoksa ya da dosya okunamazsa dosya için vektörü boş tek bir satır yazılır (`empty`,
+  `encrypted`, `unsupported`, `too_large`, `failed`); dosya yeniden denenmez. Model yüklenemezse hiçbir şey yazılmaz,
+  dosyalar sonraki turda yeniden denenir.
+- Dosyalar en yenisinden başlayarak, her turda `VISUAL_INDEX_BATCH` tane işlenir; çöpteki dosyalara bakılmaz. Dosya
+  kalıcı silinince vektörleri de silinir.
+
+### Kurulum
+
+**1. pgvector eklentisi (bir kez).** PostgreSQL'in Windows kurulumuyla gelmez. Visual Studio'nun C++ derleme araçları
+kuruluyken **x64 Native Tools Command Prompt for VS**'yi yönetici olarak açın:
+
+```bat
+set "PGROOT=C:\Program Files\PostgreSQL\18"
+cd %TEMP%
+git clone --branch v0.8.7 https://github.com/pgvector/pgvector.git
+cd pgvector
+nmake /F Makefile.win
+nmake /F Makefile.win install
+```
+
+Sonra migration'ı çalıştırın; eklentiyi açar, tabloyu ve dizini kurar (eklenti kurulu değilse migration 0025 durur):
+
+```powershell
+.venv\Scripts\python -m pip install -r requirements.txt
+.venv\Scripts\python -m alembic upgrade head
+```
+
+**2. Model paketleri (görsel aramayı açacaksanız).** PyTorch ve torchvision (işlemci sürümü), transformers ve
+sentence-transformers:
+
+```powershell
+.venv\Scripts\python -m pip install -U -r requirements-visual.txt
+```
+
+**3. Açma.** `.env`'de `VISUAL_INDEX_ENABLED=true` yapıp backend'i yeniden başlatın. İlk turda model Hugging Face'ten
+iner (yaklaşık 1,5 GB, `%USERPROFILE%\.cache\huggingface` altına); sonra internet gerekmez. İnternetsiz çalıştırmak için
+modeli bir kez indirip `VISUAL_MODEL`'e klasörünü yazın.
+
+- Model işlemcide çalışır; resim başına kabaca 0,3-0,5 sn sürer (kesin süre işlemciye bağlı, ölçülmedi). Ekran kartı
+  özet modeline kalır. Model RAM'de yaklaşık 3 GB yer tutar (özet modeliyle birlikte ~20 GB).
+- Görsel arama kapalıyken (`false`) tablo boş kalır, model paketleri gerekmez.
+
 ## API uçları
 
 `/health` dışındaki bütün uçlar Firebase token'ı ister. Ayrıntılı alanlar ve denemek için: `http://localhost:8000/docs`.
@@ -398,7 +508,7 @@ Yükleme üç adımdır: `POST /files/init` → uygulama dosyayı imzalı adrese
 
 ## Veritabanı
 
-Şema Alembic migration'larıyla kurulur (`alembic/versions/`, 0001-0024). ER diyagramındaki 8 tablo ve arama tablosu:
+Şema Alembic migration'larıyla kurulur (`alembic/versions/`, 0001-0026). ER diyagramındaki 8 tablo ve arama tabloları:
 
 | Tablo | Ne tutar | Migration |
 |---|---|---|
@@ -411,6 +521,7 @@ Yükleme üç adımdır: `POST /files/init` → uygulama dosyayı imzalı adrese
 | `ai_results` | Özetler: `status`, `result` (özet paragrafı), `content_hash`, `file_id` | 0008, 0016-0018, 0020-0022 |
 | `shares` | Dosya paylaşımları (henüz uç yok) | 0009 |
 | `file_texts` | Aramada kullanılan çıkarılmış metin, sadeleştirilmiş hali ve kelime listesi; PostgreSQL'de bundan üretilen `search_vector` (GIN dizinli) | 0023, 0024 |
+| `file_vectors` | Görsel arama: dosya parçalarının (resim, PDF sayfası, belgedeki resim, video karesi) `vector(768)` vektörleri, HNSW dizinli; dosya başına durum satırı | 0025, 0026 |
 
 - Kullanıcı silinirse klasörleri, dosyaları, abonelikleri ve paylaşımları da silinir; klasör silinirse içindekiler,
   dosya silinirse özetleri ve paylaşımları silinir. RustFS'teki nesneleri veritabanı değil backend siler.
@@ -430,8 +541,9 @@ Testler PostgreSQL, RustFS, model ya da internet gerektirmez: bellekteki SQLite,
 kullanılır; Firebase doğrulaması test anahtarıyla imzalanmış gerçek token'larla denenir. SQLite'ta tam metin araması
 yoktur; testlerde aynı kelime başı eşleşmesi `LIKE` ile taklit edilir.
 
-PostgreSQL'e özgü kısım (migration'lar, `tsvector` sütunu, GIN dizini ve sorgu planı) `tests/test_search_postgres.py`
-ile gerçek bir veritabanında denenir. Bunun için **boş** bir test veritabanı açın (ör. pgAdmin'de `arkive_test`) ve
+PostgreSQL'e özgü kısım (migration'lar, `tsvector` sütunu, GIN dizini, pgvector sütunu, HNSW dizini ve sorgu planları)
+`tests/test_search_postgres.py` ve `tests/test_visual_postgres.py` ile gerçek bir veritabanında denenir (pgvector kurulu
+olmalı). Görsel dizinleyici testleri gerçek model yerine sahte model kullanır. Bunun için **boş** bir test veritabanı açın (ör. pgAdmin'de `arkive_test`) ve
 adresini verin. Bu veritabanındaki her şey silinir; `arkive` veritabanını vermeyin:
 
 ```powershell
@@ -451,4 +563,8 @@ $env:TEST_DATABASE_URL = "postgresql+psycopg://postgres:SIFRE@localhost:5432/ark
 | Emülatör çalışıyor, telefon yükleyemiyor | `S3_PUBLIC_ENDPOINT` bilgisayarın IP'si değil, RustFS `0.0.0.0`'a açık değil ya da güvenlik duvarı kapalı |
 | Özet 503 | `LLM_BASE_URL` / `LLM_MODEL` boş |
 | Özet 502 | `llama-server` kapalı, adres ya da `--alias` farklı, ya da model yanıtı `LLM_TIMEOUT_SECONDS`'ı aştı |
+| Migration 0025'te `extension "vector" is not available` | pgvector kurulmamış ([Görsel arama > Kurulum](#kurulum-1)) |
+| Günlükte "Görsel model yüklenemedi" | `requirements-visual.txt` kurulmamış ya da model indirilemedi; dosyalar bekler, düzelince işlenir |
+| `llama-server` başlarken "unknown model architecture: gemma4" | llama.cpp sürümü Gemma 4'ten eski; yeni sürümü indirin |
+| `llama-server` başlarken bellek hatası (CUDA out of memory) | Başka program ekran kartını kullanıyor; komuta `--no-mmproj-offload` ekleyin ya da `-c 8192` ile deneyin |
 | Migration 0023'te `pg_trgm` hatası | Bağlanılan kullanıcının veritabanında `CREATE` yetkisi yok; veritabanının sahibiyle ya da `postgres` ile çalıştırın |

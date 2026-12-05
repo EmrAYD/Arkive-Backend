@@ -796,10 +796,10 @@ def _chat(system: str, user: str | list, max_tokens: int | None = None) -> str:
         "model": settings.llm_model,
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
         "chat_template_kwargs": {"enable_thinking": False},
-        "temperature": 0.3,
-        "top_p": 0.8,
-        "top_k": 20,
-        "presence_penalty": 0.3,
+        "temperature": settings.llm_temperature,
+        "top_p": settings.llm_top_p,
+        "top_k": settings.llm_top_k,
+        "presence_penalty": settings.llm_presence_penalty,
         "stream": True,
     }
     if max_tokens:

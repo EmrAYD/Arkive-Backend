@@ -1,0 +1,8 @@
+# Görsel arama modeli (EmbeddingGemma 2). Yalnızca VISUAL_INDEX_ENABLED=true ise gerekir:
+#   .venv\Scripts\python -m pip install -U -r requirements-visual.txt
+# Windows'ta PyPI'deki torch yalnız işlemcide çalışır; model de işlemcide çalışacak şekilde ayarlıdır (VISUAL_DEVICE=cpu),
+# ekran kartı yapay zeka özeti modeline kalır.
+torch>=2.9
+torchvision>=0.24   # modelin görsel ve video işlemcisi ister
+transformers>=5.0
+sentence-transformers[image]>=6.0

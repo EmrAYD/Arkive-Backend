@@ -4,6 +4,7 @@ from datetime import datetime
 
 from decimal import Decimal
 
+from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     BigInteger,
     Boolean,
@@ -12,6 +13,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    JSON,
     Numeric,
     String,
     Text,
@@ -25,6 +27,9 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, aliased, column_property, mapped_column
 
 from app.db import Base
+
+VECTOR_DIMENSIONS = 768
+"""Görsel arama vektörlerinin boyutu (EmbeddingGemma 2)."""
 
 
 class User(Base):
@@ -260,6 +265,40 @@ class FileText(Base):
         CheckConstraint(
             "status IN ('indexed', 'empty', 'encrypted', 'unsupported', 'too_large', 'failed')",
             name="ck_file_texts_status",
+        ),
+    )
+
+
+class FileVector(Base):
+    """Görsel arama için dosyanın bir parçasının vektörü: resim, PDF sayfası, belgedeki resim ya da video karesi.
+
+    [kind] parçanın türüdür (image, page, embedded, frame). Dosyada vektöre çevrilecek bir şey yoksa ya da dosya
+    okunamadıysa [embedding] boş tek bir kayıt dosyanın durumunu tutar (empty, too_large, encrypted, unsupported,
+    failed); böylece dosya yeniden denenmez. [position] PDF sayfası (1'den), belgedeki resmin sırası (1'den) ya da
+    videodaki saniyedir. PostgreSQL'de [embedding] pgvector'ın `vector(768)` türündedir ve HNSW dizinindedir (migration
+    0025); SQLite'ta (testler) JSON olarak saklanır.
+    """
+
+    __tablename__ = "file_vectors"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    file_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("files.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(16))
+    position: Mapped[int | None] = mapped_column(Integer)
+    embedding: Mapped[list[float] | None] = mapped_column(
+        Vector(VECTOR_DIMENSIONS).with_variant(JSON(), "sqlite")
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "kind IN ('image', 'page', 'embedded', 'frame', 'empty', 'too_large', 'encrypted', 'unsupported', 'failed')",
+            name="ck_file_vectors_kind",
+        ),
+        Index(
+            "ix_file_vectors_embedding",
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_ops={"embedding": "vector_cosine_ops"},
         ),
     )
 

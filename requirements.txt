@@ -22,6 +22,11 @@ cryptography>=42   # parolalı eski .doc'un RC4'ü (app/legacy_doc.py) ve testle
 pillow>=10.0
 httpx>=0.27
 
+# Görsel arama: vektör sütunu ve parça çıkarma (model ayrı: requirements-visual.txt)
+pgvector>=0.4   # PostgreSQL vector türü (SQLAlchemy); numpy'ı da getirir
+av>=16   # videodan kare çıkarma; FFmpeg paketin içinde gelir
+pillow-heif>=1.0   # HEIC / HEIF fotoğraflar
+
 # test
 pytest>=8.0
 boto3

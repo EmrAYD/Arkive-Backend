@@ -235,6 +235,18 @@ def _scan(doc: bytes) -> list[Slide]:
     return [Slide(texts=texts)] if texts else []
 
 
+def is_encrypted(doc: bytes, current_user: bytes | None) -> bool:
+    """"PowerPoint Document" akışına göre sunu parolalı mı (son kaydedişin UserEditAtom'unda şifreleme oturumu var
+    mı). Yapı okunamazsa False döner."""
+    try:
+        _persist_directory(doc, current_user)
+    except EncryptedPpt:
+        return True
+    except (LegacyPptError, struct.error, IndexError, ValueError):
+        return False
+    return False
+
+
 def read_slides(data: bytes) -> list[Slide]:
     """Slaytları sunudaki sırayla okur. Parolalıysa [EncryptedPpt], okunamazsa [LegacyPptError] atar."""
     import olefile

@@ -7,7 +7,7 @@ from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app import ai_results, i18n, text_index
+from app import ai_results, i18n, text_index, visual_index
 from app.config import settings
 from app.db import SessionLocal
 from app.routers import files, folders, me, search, summaries, trash
@@ -54,6 +54,28 @@ async def _index_loop() -> None:
         await asyncio.sleep(settings.search_index_interval_seconds)
 
 
+def run_visual_backfill() -> int:
+    """Görselleri henüz vektöre çevrilmemiş dosyalardan bir grubu işler; görsel arama kapalıysa hiçbir şey yapmaz."""
+    with SessionLocal() as db:
+        return visual_index.backfill(
+            db, get_optional_storage(), visual_index.get_embedder(), settings.visual_index_batch
+        )
+
+
+async def _visual_loop() -> None:
+    while True:
+        try:
+            done = await asyncio.to_thread(run_visual_backfill)
+            if done:
+                log.info("%d dosyanın görselleri aramaya eklendi", done)
+                if done >= settings.visual_index_batch:
+                    await asyncio.sleep(1)
+                    continue
+        except Exception:
+            log.exception("Görseller aramaya eklenemedi")
+        await asyncio.sleep(settings.visual_index_interval_seconds)
+
+
 def fail_unfinished_summaries() -> int:
     """Önceki süreçte yarım kalan bulut özetlerini "başarısız" yapar."""
     with SessionLocal() as db:
@@ -69,6 +91,8 @@ async def lifespan(_app: FastAPI):
     except Exception:
         log.exception("Yarım kalan özetler işaretlenemedi")
     tasks = [asyncio.create_task(_purge_loop()), asyncio.create_task(_index_loop())]
+    if settings.visual_index_enabled:
+        tasks.append(asyncio.create_task(_visual_loop()))
     try:
         yield
     finally:

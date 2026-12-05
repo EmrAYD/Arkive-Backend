@@ -715,10 +715,16 @@ def test_chat_disables_thinking_and_drops_think_blocks(monkeypatch):
         return FakeStream()
 
     monkeypatch.setattr(summarize.httpx, "stream", fake_stream)
+    monkeypatch.setattr(settings, "llm_temperature", 1.0)
+    monkeypatch.setattr(settings, "llm_top_p", 0.95)
+    monkeypatch.setattr(settings, "llm_top_k", 64)
+    monkeypatch.setattr(settings, "llm_presence_penalty", 0.0)
     assert summarize._chat("sistem", "belge") == "Özet: kısa."
     assert sent["url"] == "http://llm.test/v1/chat/completions"
     assert sent["payload"]["chat_template_kwargs"] == {"enable_thinking": False}
     assert sent["payload"]["stream"] is True
+    sampling = {k: sent["payload"][k] for k in ("temperature", "top_p", "top_k", "presence_penalty")}
+    assert sampling == {"temperature": 1.0, "top_p": 0.95, "top_k": 64, "presence_penalty": 0.0}
 
 
 @pytest.fixture

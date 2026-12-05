@@ -1,2 +1,4 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+# Windows komut dosyaları CRLF kalmalı
+*.bat text eol=crlf
