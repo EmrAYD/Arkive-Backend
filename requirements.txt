@@ -26,6 +26,9 @@ httpx>=0.27
 pgvector>=0.4   # PostgreSQL vector türü (SQLAlchemy); numpy'ı da getirir
 av>=16   # videodan kare çıkarma; FFmpeg paketin içinde gelir
 pillow-heif>=1.0   # HEIC / HEIF fotoğraflar
+pillow-jxl-plugin>=1.3   # JPEG XL
+resvg-py>=0.5   # SVG / SVGZ çizimleri resme çevirme
+rawpy>=0.28   # fotoğraf makinesi ham dosyaları (DNG, CR2, NEF, ARW...); LibRaw paketin içinde gelir
 
 # test
 pytest>=8.0

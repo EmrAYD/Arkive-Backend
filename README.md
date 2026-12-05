@@ -211,7 +211,7 @@ Hugging Face'ten iner, yaklaşık 18 GB; sonraki açılışlarda bilgisayardaki 
 @echo off
 cd /d C:\llama
 
-.\llama-server -hf unsloth/gemma-4-26B-A4B-it-GGUF:UD-Q4_K_XL --alias gemma-4-26b-a4b -c 16384 -np 1 -ngl 99 --cpu-moe -fa on -ctk q8_0 -ctv q8_0 --reasoning off -t 6 --no-mmap --host 127.0.0.1 --port 8080
+.\llama-server -hf unsloth/gemma-4-26B-A4B-it-GGUF:UD-Q4_K_XL --alias gemma-4-26b-a4b -c 16384 -np 1 -ngl 99 --cpu-moe -fa on -ctk q8_0 -ctv q8_0 --reasoning off -t 6 --load-mode none --host 127.0.0.1 --port 8080
 pause
 ```
 
@@ -222,7 +222,7 @@ pause
 | `-c 16384 -np 1` | Tek istek, 16 bin token bağlam; `.env`'deki `LLM_CONCURRENCY=1` ile aynı |
 | `-fa on -ctk q8_0 -ctv q8_0` | Bağlam belleğini küçültür |
 | `--reasoning off` | Düşünme modu kapalı (backend de her istekte kapatır) |
-| `--no-mmap` | Modeli başta RAM'e yükler; uzmanlar RAM'den okunduğu için daha hızlı |
+| `--load-mode none` | Modeli başta RAM'e okur (bellek eşlemesi yok); uzmanlar RAM'den okunduğu için daha hızlı. Eski sürümlerde `--no-mmap` adıyla geçer |
 | `-t 6` | i7-13620H'nin 6 performans çekirdeği |
 
 Bu ayarlar RTX 3050 6 GB + 32 GB RAM'li bilgisayar için seçildi; model RAM'de ~17 GB yer tutar, Android Studio ve
@@ -395,16 +395,43 @@ Bu aşamada yalnızca vektörler üretilir; bunları kullanan arama ucu sonraki 
 
 | Tür | Vektöre çevrilenler | `kind` / `position` |
 |---|---|---|
-| Resim (`.jpg`, `.png`, `.webp`, `.gif`, `.bmp`, `.tif`, `.heic`, `.avif`) | Resmin kendisi (döndürme bilgisine göre çevrilmiş) | `image` / boş |
+| Resim (aşağıdaki türler) | Resmin kendisi (döndürme bilgisine göre çevrilmiş, saydam yerler beyaz) | `image` / boş |
+| Hareketli resim (GIF, APNG, WebP, AVIF) | Video gibi 5 saniyede bir kare; kısa olanlardan ortadaki kare | `frame` / saniye |
+| Çok sayfalı TIFF (taranmış belge, faks) | Her sayfa (en çok 30); araya konmuş küçük önizlemeler atlanır | `page` / sayfa no |
 | PDF | Sayfanın en az %5'ini resim kaplayan sayfalar (fotoğraflı ya da taranmış); yalnızca yazı olan sayfalar atlanır | `page` / sayfa no |
-| Word, PowerPoint, Excel (eski `.doc`, `.ppt`, `.xls` dahil), OpenDocument, EPUB | Belgedeki resimler; simgeler (64 pikselden küçük) ve önizleme resmi atlanır, aynı resim bir kez | `embedded` / sıra |
+| Word, PowerPoint, Excel (eski `.doc`, `.ppt`, `.xls` dahil), OpenDocument, EPUB | Belgedeki resimler ve çizimler; simgeler (64 pikselden küçük) ve önizleme resmi atlanır, aynı resim bir kez | `embedded` / sıra |
 | Video (`.mp4`, `.mov`, `.mkv`, `.webm`, `.avi`, `.3gp` ve benzerleri) | 5 saniyede bir kare (en çok 60; uzun videolarda aralık büyür) | `frame` / saniye |
 
-- Eski Office dosyalarında (`.doc`, `.ppt`, `.xls`) JPEG, PNG, TIFF ve BMP resimler okunur; EMF / WMF çizimleri
-  atlanır. Biçime dosya adından değil içerikten bakılır: `.doc` adlı bir `.docx` da okunur. SVG şimdilik vektöre
-  çevrilmez.
+Okunan resim türleri:
+
+| Tür | Uzantılar | Okuyan |
+|---|---|---|
+| Yaygın | `.jpg` `.jpeg` `.jfif` `.jpe` `.png` `.apng` `.gif` `.webp` `.bmp` `.dib` `.tif` `.tiff` `.avif` | Pillow |
+| Telefon fotoğrafı | `.heic` `.heif` | pillow-heif |
+| JPEG XL | `.jxl` | pillow-jxl-plugin |
+| Vektör çizim | `.svg` `.svgz` | resvg-py; uzun kenarı 1024 piksel olacak biçimde çizilir |
+| Windows çizimi | `.emf` `.wmf` | Pillow, **yalnızca Windows'ta** (başka sistemde `unsupported`) |
+| Ham fotoğraf (RAW) | `.dng` `.cr2` `.cr3` `.nef` `.arw` `.orf` `.rw2` `.raf` `.pef` `.srw` `.x3f` ve diğer makine türleri | rawpy (LibRaw): içindeki büyük önizleme, yoksa yarım çözünürlükte işlenmiş hali |
+| Diğer | `.jp2` `.j2k` `.ico` `.cur` `.icns` `.tga` `.pcx` `.ppm` `.pgm` `.pbm` `.pnm` `.psd` `.dds` `.qoi` `.xbm` `.xpm` `.sgi` `.ras` | Pillow (`.psd`'de katmanların birleşik hali) |
+
+- Dosya adı tanınmazsa MIME türüne bakılır (`image/...` resim; `image/x-adobe-dng`, `image/x-canon-cr2` gibi türler
+  ham fotoğraf).
+- Belgelerdeki SVG, EMF ve WMF çizimleri de okunur. Office belgeye konan SVG'nin yanında PNG kopyasını da sakladığı
+  için `.docx` / `.pptx` / `.xlsx` içindeki SVG'ler atlanır (PNG'si okunur).
+- Eski Office dosyalarında (`.doc`, `.ppt`, `.xls`) JPEG, PNG, TIFF, BMP resimler ile EMF ve WMF çizimleri okunur;
+  yalnızca Macintosh PICT çizimleri atlanır. Biçime dosya adından değil içerikten bakılır: `.doc` adlı bir `.docx` da
+  okunur.
+- SVG'nin dışarıdaki dosyalara bağlantıları çizilmeden önce boşaltılır (yalnızca SVG'nin içine gömülü resimler
+  çizilir); sunucunun diskinden bir şey okunmaz.
+- Birden çok resim taşıyan JPEG'lerde (derinlik ya da HDR haritalı telefon fotoğrafları) ve HEIC'lerde yalnızca asıl
+  resim alınır. Hareketli JPEG XL'de yalnızca ilk kare okunur.
+- Okunmayanlar: EPS / AI (Ghostscript ya da Illustrator gerekir), GIMP `.xcf`, Krita, CorelDRAW gibi uygulama
+  dosyaları.
 - Migration 0026, daha önce "desteklenmiyor" (`unsupported`) diye kaydedilen dosyaların durum satırlarını siler; eski
   Office dosyaları böylece yeniden işlenir. Hala desteklenmeyen dosyalar, içleri açılmadan yeniden `unsupported` olur.
+- Migration 0027, yeni türler için `unsupported`, `failed` ve `empty` durum satırlarını, GIF, WebP, TIFF, ham
+  fotoğraf ve belge dosyalarının da bütün satırlarını siler; bu dosyalar arka planda yeniden işlenir. JPEG, PNG ve PDF
+  gibi değişmeyen dosyaların vektörleri olduğu gibi kalır.
 - Vektöre çevrilecek bir şey yoksa ya da dosya okunamazsa dosya için vektörü boş tek bir satır yazılır (`empty`,
   `encrypted`, `unsupported`, `too_large`, `failed`); dosya yeniden denenmez. Model yüklenemezse hiçbir şey yazılmaz,
   dosyalar sonraki turda yeniden denenir.
@@ -521,7 +548,7 @@ modeli bir kez indirip `VISUAL_MODEL`'e klasörünü yazın.
 | `ai_results` | Özetler: `status`, `result` (özet paragrafı), `content_hash`, `file_id` | 0008, 0016-0018, 0020-0022 |
 | `shares` | Dosya paylaşımları (henüz uç yok) | 0009 |
 | `file_texts` | Aramada kullanılan çıkarılmış metin, sadeleştirilmiş hali ve kelime listesi; PostgreSQL'de bundan üretilen `search_vector` (GIN dizinli) | 0023, 0024 |
-| `file_vectors` | Görsel arama: dosya parçalarının (resim, PDF sayfası, belgedeki resim, video karesi) `vector(768)` vektörleri, HNSW dizinli; dosya başına durum satırı | 0025, 0026 |
+| `file_vectors` | Görsel arama: dosya parçalarının (resim, PDF sayfası, belgedeki resim, video karesi) `vector(768)` vektörleri, HNSW dizinli; dosya başına durum satırı | 0025, 0026, 0027 |
 
 - Kullanıcı silinirse klasörleri, dosyaları, abonelikleri ve paylaşımları da silinir; klasör silinirse içindekiler,
   dosya silinirse özetleri ve paylaşımları silinir. RustFS'teki nesneleri veritabanı değil backend siler.
@@ -565,6 +592,8 @@ $env:TEST_DATABASE_URL = "postgresql+psycopg://postgres:SIFRE@localhost:5432/ark
 | Özet 502 | `llama-server` kapalı, adres ya da `--alias` farklı, ya da model yanıtı `LLM_TIMEOUT_SECONDS`'ı aştı |
 | Migration 0025'te `extension "vector" is not available` | pgvector kurulmamış ([Görsel arama > Kurulum](#kurulum-1)) |
 | Günlükte "Görsel model yüklenemedi" | `requirements-visual.txt` kurulmamış ya da model indirilemedi; dosyalar bekler, düzelince işlenir |
+| `.emf` / `.wmf` dosyaları `unsupported` oluyor, belgelerdeki çizimler atlanıyor | Backend Windows dışında (ör. Docker'da) çalışıyor; bu çizimleri yalnızca Windows çizebilir |
+| `.jxl` ya da ham fotoğraflar `failed`, `.svg` dosyaları `unsupported` oluyor | `requirements.txt` yeniden kurulmamış (`pillow-jxl-plugin`, `rawpy`, `resvg-py` eksik); kuruluysa dosya bozuktur |
 | `llama-server` başlarken "unknown model architecture: gemma4" | llama.cpp sürümü Gemma 4'ten eski; yeni sürümü indirin |
 | `llama-server` başlarken bellek hatası (CUDA out of memory) | Başka program ekran kartını kullanıyor; komuta `--no-mmproj-offload` ekleyin ya da `-c 8192` ile deneyin |
 | Migration 0023'te `pg_trgm` hatası | Bağlanılan kullanıcının veritabanında `CREATE` yetkisi yok; veritabanının sahibiyle ya da `postgres` ile çalıştırın |

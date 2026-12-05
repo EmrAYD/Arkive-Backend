@@ -182,7 +182,7 @@ def _video(seconds=12, fps=10) -> bytes:
         ("adsiz", "video/mp4", "video"),
         ("adsiz", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "document"),
         ("adsiz", "application/epub+zip", "document"),
-        ("logo.svg", "image/svg+xml", None),
+        ("logo.svg", "image/svg+xml", "image"),
         ("not.txt", "text/plain", None),
         ("eski.doc", "application/msword", "document"),
         ("eski.ppt", "application/vnd.ms-powerpoint", "document"),

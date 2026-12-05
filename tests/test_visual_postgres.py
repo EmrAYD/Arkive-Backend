@@ -124,10 +124,43 @@ def test_unsupported_files_are_rechecked_after_0026(db):
             ]
         )
         db.commit()
+        command.upgrade(_config(), "0026")
+        assert db.scalars(select(FileVector.kind)).all() == ["empty"]
+    finally:
+        command.upgrade(_config(), "head")
+        settings.database_url = previous
+
+
+def test_files_with_new_image_types_are_rechecked_after_0027(db):
+    from alembic import command
+
+    user = User(firebase_uid="pg-yeni", email="yeni@example.com")
+    db.add(user)
+    db.commit()
+    storage = FakeStorage()
+    rows = {
+        "cizim.svg": "unsupported",
+        "foto.jxl": "failed",
+        "yazi.pdf": "empty",
+        "hareketli.GIF": "image",
+        "foto.jpg": "image",
+        "rapor.docx": "embedded",
+        "taranmis.tiff": "image",
+        "ham.NEF": "image",
+        "kocaman.pdf": "too_large",
+    }
+    files = {name: _add(db, user, storage, name, b"x") for name in rows}
+    previous = settings.database_url
+    settings.database_url = os.environ["TEST_DATABASE_URL"]
+    try:
+        command.downgrade(_config(), "0026")
+        db.add_all(FileVector(file_id=files[n].id, kind=k, position=None, embedding=None) for n, k in rows.items())
+        db.commit()
         command.upgrade(_config(), "head")
     finally:
         settings.database_url = previous
-    assert db.scalars(select(FileVector.kind)).all() == ["empty"]
+    left = db.execute(select(File.name, FileVector.kind).join(File, File.id == FileVector.file_id)).all()
+    assert sorted(left) == [("foto.jpg", "image"), ("kocaman.pdf", "too_large")]
 
 
 def test_models_match_migrations():
