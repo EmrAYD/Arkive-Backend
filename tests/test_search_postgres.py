@@ -161,3 +161,74 @@ def test_rows_from_before_the_migration_are_filled_in(pg, pg_factory):
         user = db.scalar(select(User))
         assert db.scalar(select(File.name).where(File.user_id == user.id)) == "eski.txt"
     assert _names(_search(pg, "kutuphane")) == ["eski.txt"]
+
+
+def test_folded_text_is_no_longer_stored(pg, pg_factory):
+    with pg_factory() as db:
+        columns = db.scalars(text(
+            "SELECT column_name FROM information_schema.columns WHERE table_name = 'file_texts'"
+        )).all()
+    assert "folded" not in columns and {"content", "words", "search_vector"} <= set(columns)
+
+
+def test_snippet_is_found_in_the_original_text_on_postgres(pg):
+    filler = "Giriş bölümü. " * 20
+    body = filler + "ŞEHİRLERARASI yolculuk; İSTANBUL'dan IĞDIR'a café ve naïve notlar, Arapor ve RAPORLAR. " + filler
+    _upload(pg, "yol.txt", body.encode(), "text/plain")
+    for query, shown in (("sehirlerarasi", "ŞEHİRLERARASI"), ("istanbul", "İSTANBUL"), ("igdir", "IĞDIR"),
+                         ("cafe", "café"), ("naive", "naïve"), ("raporlar", "RAPORLAR")):
+        [hit] = _search(pg, query)
+        a, b = hit["snippet_ranges"][0]
+        assert hit["snippet"][a:b] == shown, query
+        assert hit["snippet"].startswith("…") and hit["snippet"].endswith("…")
+
+
+def test_snippets_are_the_same_on_postgres_and_in_python(pg):
+    """PostgreSQL'deki düzenli ifade ile Python'daki sadeleştirme aynı yeri bulur."""
+    texts = {
+        "a.txt": "Önsöz. " * 30 + "Yıllık bütçe RAPORU hazırlandı; ikinci raporda ek tablo var.",
+        "b.txt": "Kısa not: Arapor ve rapor.",
+        "c.txt": "x" * 500 + " ışık IŞIK Işık",
+    }
+    for name, body in texts.items():
+        _upload(pg, name, body.encode(), "text/plain")
+    for query, word in (("rapor", "rapor"), ("isik", "isik")):
+        for hit in _search(pg, query):
+            body = texts[hit["file"]["name"]]
+            pos = text_index.first_position(body, word) + 1
+            first = pos - 60 if pos > 60 else 1
+            expected = " ".join(body[first - 1 : first - 1 + 200].split())
+            assert hit["snippet"].strip("…") == expected, (query, hit["file"]["name"])
+
+
+def test_every_spelling_of_a_letter_matches_on_postgres(pg_factory):
+    """Sadeleştirme tablosundaki her harf ve rakam için düzenli ifade, o harfe dönen bütün yazılışları bulur."""
+    table = text_index._variant_table()
+    with pg_factory() as db:
+        for plain, chars in table.items():
+            if not plain.isalnum():
+                continue
+            args = {"t": " ".join(chars), "p": text_index.pattern(plain)}
+            found = db.scalar(text("SELECT regexp_count(:t, :p)"), args)
+            assert found == len(chars), plain
+        assert db.scalar(text("SELECT regexp_count('ısık isık', :p)"), {"p": text_index.pattern("isik")}) == 2
+
+
+def test_dropping_folded_can_be_undone(pg, pg_factory):
+    from alembic import command
+    from alembic.config import Config
+
+    _upload(pg, "geri.txt", "İSTANBUL Şehri".encode(), "text/plain")
+    config = Config(str(ROOT / "alembic.ini"))
+    config.set_main_option("script_location", str(ROOT / "alembic"))
+    previous = settings.database_url
+    settings.database_url = os.environ["TEST_DATABASE_URL"]
+    try:
+        command.downgrade(config, "0027")
+        with pg_factory() as db:
+            assert db.scalar(text("SELECT folded FROM file_texts")) == "istanbul sehri"
+        command.upgrade(config, "head")
+    finally:
+        settings.database_url = previous
+    with pg_factory() as db:
+        assert db.scalar(text("SELECT count(*) FROM information_schema.columns WHERE column_name = 'folded'")) == 0

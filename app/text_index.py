@@ -123,6 +123,64 @@ def fold(text: str) -> str:
     return text.translate(_FOLD)
 
 
+_VARIANT_LIMIT = 0x30000
+"""Sadeleştirme tablosunun tersi bu kod noktasına kadar çıkarılır (Latin, Yunan, Kiril, tam genişlikli ve matematik
+harfleri dahil)."""
+
+_variants: dict[str, str] | None = None
+
+
+def _variant_table() -> dict[str, str]:
+    """Sade harf -> sadeleşince o harfe dönen bütün harfler (kendisi dahil); ör. "i" -> "iIİıÌÍ...". İlk aramada bir kez
+    çıkarılır."""
+    global _variants
+    if _variants is None:
+        table: dict[str, list[str]] = {}
+        for code in range(_VARIANT_LIMIT):
+            if 0xD800 <= code <= 0xDFFF:
+                continue
+            ch = chr(code)
+            folded = ch.translate(_FOLD)
+            if folded != ch:
+                table.setdefault(folded, []).append(ch)
+        _variants = {plain: plain + "".join(chars) for plain, chars in table.items()}
+    return _variants
+
+
+def _regex_char(ch: str, in_class: bool) -> str:
+    special = "\\]-[^" if in_class else "\\.^$|?*+()[]{}"
+    return "\\" + ch if ch in special else ch
+
+
+def pattern(word: str) -> str:
+    """Sade [word]'ün metindeki her yazılışını bulan PostgreSQL düzenli ifadesi; ör. "isik" -> "[iIİı...][sSşŞ...]...".
+
+    Metin sadeleştirilmeden aranabilsin diye her harf, sadeleşince o harfe dönen bütün harflerle eşleşir. Sadeleştirme
+    harf başına olduğundan bulunan yer metindeki gerçek yerdir.
+    """
+    out: list[str] = []
+    for ch in word:
+        chars = _variant_table().get(ch, ch)
+        if len(chars) == 1:
+            out.append(_regex_char(ch, in_class=False))
+        else:
+            out.append("[" + "".join(_regex_char(c, in_class=True) for c in chars) + "]")
+    return "".join(out)
+
+
+def first_position(content: str, word: str) -> int:
+    """Sade [word]'ün metinde bir sözcüğün başında ilk geçtiği yer (0'dan başlar); öyle yoksa ilk geçtiği yer, hiç
+    yoksa -1. PostgreSQL'deki aramanın ([pattern]) Python karşılığıdır."""
+    folded = fold(content)
+    first = folded.find(word)
+    start = first
+    while start >= 0:
+        if start == 0 or not folded[start - 1].isalnum():
+            return start
+        start = folded.find(word, start + 1)
+    return first
+
+
 def terms(query: str) -> list[str]:
     """Aranan kelimeler (sade halleriyle), en çok 8 tane. Harf ve rakam dışındaki işaretler kelimeleri ayırır."""
     out: list[str] = []
@@ -512,8 +570,7 @@ def index_file(db: Session, file: File, storage: Storage | None) -> str | None:
                     status = INDEXED if content else EMPTY
     row = db.get(FileText, file.id) or FileText(file_id=file.id)
     row.content = content
-    row.folded = fold(content)
-    row.words = words_of(row.folded)
+    row.words = words_of(fold(content))
     if status == INDEXED and not row.words:
         status = EMPTY
     row.status = status
@@ -545,10 +602,10 @@ def fill_missing_words(db: Session, limit: int) -> int:
     Metin zaten kayıtlı olduğu için dosya yeniden indirilmez. Metninde aranacak kelime olmayan dosya "boş" sayılır.
     """
     rows = db.scalars(
-        select(FileText).where(FileText.status == INDEXED, FileText.words == "", FileText.folded != "").limit(limit)
+        select(FileText).where(FileText.status == INDEXED, FileText.words == "", FileText.content != "").limit(limit)
     ).all()
     for row in rows:
-        row.words = words_of(row.folded)
+        row.words = words_of(fold(row.content))
         if not row.words:
             row.status = EMPTY
     if rows:

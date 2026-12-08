@@ -2,6 +2,7 @@
 
 İçerik araması PostgreSQL'de tam metin aramasıyla (tsvector + GIN dizini) yapılır: her kelime için o kelimeyle başlayan
 bir sözcük aranır ("rapor" -> "raporları"). Testlerdeki SQLite'ta aynı kural kelime listesinde LIKE ile uygulanır.
+Sonuçta gösterilen parçanın yeri yalnızca listelenecek dosyalarda, metnin kendisinde aranır.
 """
 import uuid
 from typing import Literal
@@ -57,23 +58,39 @@ def _content_match(postgres: bool, words: list[str]) -> list:
     return [padded.like(f"% {w}%") for w in words]
 
 
-def _snippet_start(postgres: bool, anchor: str):
-    """Parçanın başladığı yer: kelimenin bir sözcüğün başında ilk geçtiği yerin biraz öncesi."""
-    if postgres:
-        at_word = func.regexp_instr(FileText.folded, literal("\\m") + literal(anchor))
-        pos = case((at_word > 0, at_word), else_=func.strpos(FileText.folded, anchor))
-    else:
-        pos = func.instr(FileText.folded, anchor)
+def _snippet_start(anchor: str):
+    """Parçanın başladığı yer (1'den başlar): kelimenin metinde bir sözcüğün başında ilk geçtiği yerin biraz öncesi.
+
+    Metin sadeleştirilmeden, kelimenin her yazılışını bulan düzenli ifadeyle aranır ([text_index.pattern]).
+    """
+    pattern = text_index.pattern(anchor)
+    at_word = func.regexp_instr(FileText.content, literal("\\m" + pattern))
+    pos = case((at_word > 0, at_word), else_=func.regexp_instr(FileText.content, literal(pattern)))
     return case((pos > _SNIPPET_BEFORE, pos - _SNIPPET_BEFORE), else_=1)
 
 
-def _content_hits(db: Session, user: User, words: list[str], limit: int):
-    """İçinde bütün kelimeler geçen dosyalar ve her biri için kelimenin geçtiği yerden bir parça."""
-    postgres = db.get_bind().dialect.name == "postgresql"
-    start = _snippet_start(postgres, max(words, key=len))
+def _python_snippets(db: Session, ids: list[uuid.UUID], anchor: str):
+    """SQLite'ta (testlerde) parçalar Python'da kesilir."""
     query = (
-        select(File, start.label("start"), func.substr(FileText.content, start, _SNIPPET_LENGTH).label("snippet"),
-               func.length(FileText.content).label("length"))
+        select(File, FileText.content)
+        .join(FileText, FileText.file_id == File.id)
+        .where(File.id.in_(ids))
+        .order_by(File.created_at.desc())
+    )
+    for file, content in db.execute(query):
+        pos = text_index.first_position(content, anchor) + 1
+        first = pos - _SNIPPET_BEFORE if pos > _SNIPPET_BEFORE else 1
+        yield file, first, content[first - 1 : first - 1 + _SNIPPET_LENGTH], len(content)
+
+
+def _content_hits(db: Session, user: User, words: list[str], limit: int):
+    """İçinde bütün kelimeler geçen dosyalar (en yeni önce) ve her biri için kelimenin geçtiği yerden bir parça.
+
+    Önce dizinden eşleşen dosyalar bulunur; parçanın yeri yalnızca listelenecek dosyalarda aranır.
+    """
+    postgres = db.get_bind().dialect.name == "postgresql"
+    ids = db.scalars(
+        select(File.id)
         .join(FileText, FileText.file_id == File.id)
         .where(
             File.user_id == user.id,
@@ -84,8 +101,29 @@ def _content_hits(db: Session, user: User, words: list[str], limit: int):
         )
         .order_by(File.created_at.desc())
         .limit(limit)
-    )
-    for file, first, snippet, length in db.execute(query):
+    ).all()
+    if not ids:
+        return
+    anchor = max(words, key=len)
+    if postgres:
+        positions = (
+            select(FileText.file_id.label("file_id"), _snippet_start(anchor).label("start"))
+            .where(FileText.file_id.in_(ids))
+            .cte("positions")
+            .prefix_with("MATERIALIZED", dialect="postgresql")
+        )
+        rows = db.execute(
+            select(
+                File, positions.c.start, func.substr(FileText.content, positions.c.start, _SNIPPET_LENGTH),
+                func.length(FileText.content),
+            )
+            .join(positions, positions.c.file_id == File.id)
+            .join(FileText, FileText.file_id == File.id)
+            .order_by(File.created_at.desc())
+        ).all()
+    else:
+        rows = list(_python_snippets(db, ids, anchor))
+    for file, first, snippet, length in rows:
         text = " ".join(snippet.split())
         prefix = "…" if first > 1 else ""
         suffix = "…" if first - 1 + len(snippet) < length else ""

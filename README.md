@@ -376,6 +376,12 @@ Yükleme üç adımdır: `POST /files/init` → uygulama dosyayı imzalı adrese
 - **Sınırlar:** PostgreSQL'de bir `tsvector` 1 MB'tan, içindeki her kelime 2 KB'tan küçük olmalıdır. Bu yüzden kelime
   listesi en çok 400 KB tutulur (`WORDS_MAX_BYTES`) ve 100 karakterden uzun "kelimeler" (base64, karma değerleri)
   alınmaz. Sınıra ulaşan çok büyük bir dosyada listeye sığmayan kelimeler aranmaz.
+- **Sonuçtaki parça:** Önce dizinden eşleşen dosyalar bulunur (en çok `limit` tane); kelimenin metinde geçtiği yer
+  yalnızca bu dosyalarda, `file_texts.content`'in kendisinde aranır. Metin sadeleştirilmediği için kelime bir düzenli
+  ifadeye çevrilir: her harf, sadeleşince o harfe dönen bütün harflerle eşleşir (`isik` → `[iIİı…][sSşŞ…][iIİı…][kK…]`,
+  `text_index.pattern`). Sadeleştirme harf başına olduğundan bulunan yer metindeki gerçek yerdir; parça
+  `regexp_instr` ve `substr` ile veritabanında kesilir, dosyanın bütün metni backend'e gelmez. Metnin sadeleştirilmiş
+  bir kopyası saklanmaz (migration 0028 `folded` sütununu kaldırdı).
 
 **Güncellemeden sonra** `.venv\Scripts\python -m alembic upgrade head` yeterlidir:
 
@@ -385,6 +391,9 @@ Yükleme üç adımdır: `POST /files/init` → uygulama dosyayı imzalı adrese
 - Excel ve PowerPoint dosyaları ile daha önce "desteklenmiyor" diye kaydedilen dosyalar yeni okuyucularla baştan
   okunur.
 - `pg_trgm` eklentisi artık aramada kullanılmaz. Migration 0023 açtığı için kurulu kalır; zararı yoktur.
+- Migration 0028 metnin sadeleştirilmiş kopyasını (`file_texts.folded`) siler; çıkarılan metin artık bir kez tutulur.
+  PostgreSQL silinen sütunun yerini satırlar yeniden yazıldıkça boşaltır; hemen boşaltmak için pgAdmin'de
+  `VACUUM FULL file_texts;` çalıştırılabilir (tablo bu sırada kısa süre kilitlenir).
 
 ## Görsel arama
 
@@ -547,7 +556,7 @@ modeli bir kez indirip `VISUAL_MODEL`'e klasörünü yazın.
 | `payments` | Ödemeler (henüz kullanılmıyor) | 0007 |
 | `ai_results` | Özetler: `status`, `result` (özet paragrafı), `content_hash`, `file_id` | 0008, 0016-0018, 0020-0022 |
 | `shares` | Dosya paylaşımları (henüz uç yok) | 0009 |
-| `file_texts` | Aramada kullanılan çıkarılmış metin, sadeleştirilmiş hali ve kelime listesi; PostgreSQL'de bundan üretilen `search_vector` (GIN dizinli) | 0023, 0024 |
+| `file_texts` | Aramada kullanılan çıkarılmış metin ve sadeleştirilmiş kelime listesi; PostgreSQL'de listeden üretilen `search_vector` (GIN dizinli) | 0023, 0024, 0028 |
 | `file_vectors` | Görsel arama: dosya parçalarının (resim, PDF sayfası, belgedeki resim, video karesi) `vector(768)` vektörleri, HNSW dizinli; dosya başına durum satırı | 0025, 0026, 0027 |
 
 - Kullanıcı silinirse klasörleri, dosyaları, abonelikleri ve paylaşımları da silinir; klasör silinirse içindekiler,

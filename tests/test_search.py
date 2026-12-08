@@ -335,7 +335,7 @@ def test_text_without_words_counts_as_empty_and_does_not_stall_the_indexer(
     assert _status(session_factory, new["id"]) == text_index.EMPTY
     with session_factory() as db:
         row = db.get(FileText, uuid.UUID(old["id"]))
-        row.folded, row.words = "--- !!!", ""
+        row.content, row.words = "--- !!!", ""
         db.commit()
         user = db.scalar(select(User))
         db.add(File(user_id=user.id, name="bekleyen.txt", size=4, status="ready", storage_key="k/b"))
@@ -345,3 +345,31 @@ def test_text_without_words_counts_as_empty_and_does_not_stall_the_indexer(
         assert text_index.backfill(db, storage, 20) == 0
     assert _status(session_factory, old["id"]) == text_index.EMPTY
     assert _names(_search(client, "yeni", "content")) == ["bekleyen.txt"]
+
+
+def test_snippet_is_found_in_the_original_text(client, storage, login_as):
+    login_as(uid="u1")
+    filler = "Giriş bölümü. " * 20
+    body = filler + "ŞEHİRLERARASI yolculuk; İSTANBUL'dan IĞDIR'a café ve naïve notlar. " + filler
+    _upload(client, storage, "yol.txt", body.encode(), "text/plain")
+    for query, shown in (("sehirlerarasi", "ŞEHİRLERARASI"), ("istanbul", "İSTANBUL"), ("igdir", "IĞDIR"),
+                         ("cafe", "café"), ("naive", "naïve")):
+        [hit] = _search(client, query, "content")
+        a, b = hit["snippet_ranges"][0]
+        assert hit["snippet"][a:b] == shown, query
+        assert hit["snippet"].startswith("…") and hit["snippet"].endswith("…")
+
+
+def test_first_position_prefers_a_word_start():
+    assert text_index.first_position("Arapor ve RAPORLAR", "rapor") == 10
+    assert text_index.first_position("Arapor", "rapor") == 1
+    assert text_index.first_position("Arapor", "kalem") == -1
+
+
+def test_pattern_matches_every_spelling_of_a_letter():
+    import re
+
+    variants = text_index._variant_table()
+    assert set("iIİıÌÍ") <= set(variants["i"]) and set("sSşŞ") <= set(variants["s"])
+    regex = re.compile(text_index.pattern("isik"))
+    assert regex.fullmatch("IŞIK") and regex.fullmatch("ışık") and not regex.fullmatch("isim")
