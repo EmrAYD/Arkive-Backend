@@ -277,11 +277,11 @@ def _file(client, fid):
     return client.get(f"/files/{fid}").json()
 
 
-def test_default_kinds_include_text_pdf_word_excel_and_powerpoint():
+def test_default_kinds_include_text_pdf_word_excel_powerpoint_and_audio():
     from app.summarize import enabled_kinds
 
     assert settings.summary_file_kinds == "text,pdf,docx,xlsx,pptx"
-    assert enabled_kinds() == {"text", "pdf", "docx", "xlsx", "pptx"}
+    assert enabled_kinds() == {"text", "pdf", "docx", "xlsx", "pptx", "audio"}
 
 
 def test_kinds_can_be_restricted_to_plain_text(client, storage, login_as, monkeypatch):

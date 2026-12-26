@@ -100,10 +100,16 @@ _EN: dict[str, str] = {
     "Bu dosya için süren bir özetleme yok.": "There is no summary in progress for this file.",
     "Özetleme iptal edildi.": "Summarizing was cancelled.",
     "Özetleme sırasında beklenmeyen bir hata oluştu.": "An unexpected error occurred while summarizing.",
-    "Bu dosya türü özetlenemiyor. Metin, PDF, Word (DOCX, DOC), Excel (XLSX, XLS) ve PowerPoint (PPTX, PPT) "
+    "Bu dosya türü özetlenemiyor. Metin, PDF, Word (DOCX, DOC), Excel (XLSX, XLS), PowerPoint (PPTX, PPT) ve ses "
     "dosyaları özetlenebilir.":
-        "This file type can't be summarized. Text, PDF, Word (DOCX, DOC), Excel (XLSX, XLS) and PowerPoint (PPTX, PPT) "
-        "files can be summarized.",
+        "This file type can't be summarized. Text, PDF, Word (DOCX, DOC), Excel (XLSX, XLS), PowerPoint (PPTX, PPT) and "
+        "audio files can be summarized.",
+    "Ses özetleme bu sunucuda kurulu değil (Whisper).": "Audio summaries aren't set up on this server (Whisper).",
+    "Ses dosyası okunamadı (bozuk ya da desteklenmeyen biçimde).":
+        "Couldn't read the audio file (it may be corrupt or in an unsupported format).",
+    "Ses kaydında konuşma bulunamadı.": "No speech was found in the recording.",
+    "Ses yazıya çevrilemedi. Lütfen sonra tekrar deneyin.":
+        "The recording couldn't be transcribed. Please try again later.",
     "Excel dosyası okunamadı (bozuk olabilir).": "Couldn't read the Excel file (it may be corrupt).",
     "PowerPoint sunusu okunamadı (bozuk olabilir).": "Couldn't read the PowerPoint presentation (it may be corrupt).",
     "Şifreli Excel dosyası okunamadı (bozuk ya da desteklenmeyen şifreleme).":
@@ -130,6 +136,9 @@ _EN: dict[str, str] = {
     "Yapay zeka sunucusundan yanıt alınamadı. Lütfen sonra tekrar deneyin.":
         "No response from the AI server. Please try again later.",
     "Yapay zeka sunucusu boş yanıt verdi.": "The AI server returned an empty response.",
+    "Görsel arama kapalı.": "Visual search is turned off.",
+    "Görsel arama modeli yüklenemedi; biraz sonra tekrar deneyin.":
+        "The visual search model couldn't be loaded; please try again a little later.",
 }
 
 

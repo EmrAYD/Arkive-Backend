@@ -24,7 +24,7 @@ from app.plans import (
     summary_limit,
     summary_limit_message,
 )
-from app import ai_results, i18n, summarize, summary_jobs, text_index
+from app import ai_results, i18n, speech, summarize, summary_jobs, text_index, visual_index
 from app import trash as trash_logic
 from app.routers.folders import get_owned_folder
 from app.schemas import (
@@ -152,6 +152,8 @@ def complete_upload(
     db.commit()
     _hash_if_summarizable(db, file, storage)
     background.add_task(text_index.index_in_background, db.get_bind(), file.id, storage)
+    # Görsel tarama arka plan döngüsünde yapılır; yeni dosya için beklemeden başlasın.
+    visual_index.waker.wake()
     db.refresh(file)
     return file
 
@@ -279,9 +281,10 @@ def _summarizable_file(db: Session, user: User, file_id: uuid.UUID) -> File:
     file = _get_owned_file(db, user, file_id)
     if file.status != "ready":
         raise HTTPException(status.HTTP_409_CONFLICT, "Dosya henüz hazır değil")
-    if summarize.kind_of(file.name, file.mime_type) is None:
+    kind = summarize.kind_of(file.name, file.mime_type)
+    if kind is None:
         raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, summarize.UNSUPPORTED_MESSAGE)
-    if file.size > settings.summary_max_file_bytes:
+    if file.size > summarize.max_file_bytes(kind):
         raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, "Dosya özetlenemeyecek kadar büyük.")
     return file
 
@@ -304,8 +307,9 @@ def _cached_summary(
 
 def _read_and_hash(db: Session, file: File, storage: Storage) -> bytes:
     """Dosyayı okur ve içerik özetini kaydeder."""
+    limit = summarize.max_file_bytes(summarize.kind_of(file.name, file.mime_type))
     try:
-        data = storage.read_object(file.storage_key, settings.summary_max_file_bytes)
+        data = storage.read_object(file.storage_key, limit)
     except ValueError:
         raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, "Dosya özetlenemeyecek kadar büyük.")
     if file.content_hash is None:
@@ -388,6 +392,9 @@ def _start_cloud_summary(
     plan_name, _ = current_plan(db, user)
     if not cloud_summary_allowed(plan_name):
         raise _plan_error("plus_required", PLUS_REQUIRED_MESSAGE)
+    joined = summary_jobs.running(user.id, file.content_hash)
+    if joined is not None:  # uzun işlerde uygulama isteği yeniler; dosya her seferinde yeniden okunmasın
+        return joined
     existing, data = _cached_summary(db, user, file, storage, need_llm=True)
     if existing is not None:
         return _summary_out(existing)
@@ -438,7 +445,10 @@ def _run_cloud_summary(
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Dosya bulunamadı")
         try:
             with summarize.cancellable(cancel), summarize.summary_language(language):
-                extracted = summarize.extract(data, file.name, file.mime_type)
+                if summarize.kind_of(file.name, file.mime_type) == "audio":
+                    extracted = speech.extract(db, file, data)
+                else:
+                    extracted = summarize.extract(data, file.name, file.mime_type)
                 text = summarize.summarize(extracted)
         except summarize.SummaryError as e:
             ai_results.fail(db, ai_row)

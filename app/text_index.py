@@ -585,6 +585,23 @@ def index_file(db: Session, file: File, storage: Storage | None) -> str | None:
     return status
 
 
+def store_text(db: Session, file_id: uuid.UUID, text: str, truncated: bool) -> None:
+    """Başka yolla çıkarılmış metni (ses kaydının yazıya dökülmüş hali) dosyanın arama metni yapar."""
+    text = normalize(text)
+    content = text[: settings.search_max_chars]
+    row = db.get(FileText, file_id) or FileText(file_id=file_id)
+    row.content = content
+    row.words = words_of(fold(content))
+    row.status = INDEXED if row.words else EMPTY
+    row.truncated = truncated or len(text) > settings.search_max_chars
+    row.indexed_at = datetime.now(timezone.utc)
+    db.add(row)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()  # dosya bu sırada silindi; özet yine de çıkarılır
+
+
 def index_in_background(bind, file_id: uuid.UUID, storage: Storage | None) -> None:
     """Yüklemesi biten dosyayı kendi veritabanı oturumuyla dizinler; hata olursa sonra yeniden denenir."""
     try:

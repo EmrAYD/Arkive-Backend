@@ -1,0 +1,5 @@
+# Ses özetleme (Whisper). Kurulum:
+#   .venv\Scripts\python -m pip install -r requirements-speech.txt
+#   .venv\Scripts\python -m scripts.whisper_check      (modeli indirir, yaklaşık 1,6 GB)
+# Kurulmazsa backend yine çalışır; yalnızca ses dosyaları özetlenemez (503).
+faster-whisper>=1.2.1
