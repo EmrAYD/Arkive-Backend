@@ -12,6 +12,7 @@ Arkive Android uygulamasının sunucusu. Kullanıcıların klasörlerini, dosyal
 | Dosya depolama | RustFS (S3 uyumlu) |
 | Kimlik doğrulama | Firebase Authentication (ID token) |
 | Bulut özetleme | Kendi bilgisayarımızda çalışan model: llama.cpp `llama-server` + Gemma 4 26B A4B |
+| Ses özetleme | Whisper large-v3-turbo (`faster-whisper`, işlemcide) sesi yazıya çevirir, metni özet modeli özetler |
 
 Dosyalar backend'den geçmez: uygulama dosyayı imzalı adresle doğrudan RustFS'e yükler ve oradan indirir. Backend yalnızca
 kuralları denetler ve kayıtları tutar.
@@ -23,12 +24,14 @@ kuralları denetler ve kayıtları tutar.
 - [Ayarlar (.env)](#ayarlar-env)
 - [Uygulamadan bağlanma](#uygulamadan-bağlanma)
 - [Bulut yapay zeka özeti](#bulut-yapay-zeka-özeti)
+- [Ses özetleme](#ses-özetleme)
 - [Planlar ve sınırlar](#planlar-ve-sınırlar)
 - [Dosya yükleme](#dosya-yükleme)
 - [Klasörler](#klasörler)
 - [Çöp kutusu](#çöp-kutusu)
 - [Arama](#arama)
 - [Görsel arama](#görsel-arama)
+- [Asistan (sohbet)](#asistan-sohbet)
 - [API uçları](#api-uçları)
 - [Veritabanı](#veritabanı)
 - [Testler](#testler)
@@ -143,6 +146,15 @@ Ayarlar `backend\.env` dosyasından okunur (`app/config.py`). Yalnızca ilk ikis
 | `SUMMARY_FILE_KINDS` | `text,pdf,docx,xlsx,pptx` | Özetlenen türler; birini kapatmak için listeden çıkarın. `docx` eski .doc'u, `xlsx` eski .xls'i, `pptx` eski .ppt'yi de kapsar |
 | `SUMMARY_MAX_FILE_BYTES` | 25 MB | Bundan büyük dosya özetlenmez (413) |
 | `SUMMARY_MAX_CHARS` | `200000` | Fazlası kesilir, özetin sonuna not düşülür |
+| `AUDIO_SUMMARY_ENABLED` | `true` | Ses dosyaları Whisper ile yazıya çevrilip özetlenir ([Ses özetleme](#ses-özetleme)); `SUMMARY_FILE_KINDS`'tan bağımsızdır |
+| `WHISPER_MODEL` | `large-v3-turbo` | Model adı, Hugging Face'teki adı ya da indirilmiş modelin klasörü |
+| `WHISPER_DEVICE` / `WHISPER_COMPUTE_TYPE` | `cpu` / `int8` | Ekran kartı özet modeline bırakılsın diye işlemci |
+| `WHISPER_THREADS` | `0` | İşlemci iş parçacığı sayısı; 0 ise çekirdek sayısının yarısı (en çok 8) |
+| `WHISPER_BEAM_SIZE` | `5` | Küçültmek hızlandırır, doğruluğu biraz düşürür |
+| `WHISPER_LANGUAGE` | boş | Kayıtların dili (ör. `tr`); boşsa kayıttan anlaşılır |
+| `WHISPER_TIMEOUT_SECONDS` | `600` | Whisper bu kadar süre hiç ilerlemezse iş durdurulur |
+| `AUDIO_MAX_FILE_BYTES` | 200 MB | Bundan büyük ses dosyası özetlenmez (413) |
+| `AUDIO_MAX_MINUTES` | `120` | Daha uzun kaydın yalnızca başı özetlenir, özetin sonuna not düşülür |
 | `VISION_MAX_PAGES` | `12` | Görsel olarak okunan en çok PDF sayfası |
 | `VISION_PAGES_PER_REQUEST` | `3` | Bir istekte modele giden sayfa resmi |
 | `VISION_RENDER_SCALE` | `1.4` | Sayfa resimlerinin büyütme oranı |
@@ -164,16 +176,18 @@ Ayarlar `backend\.env` dosyasından okunur (`app/config.py`). Yalnızca ilk ikis
 |---|---|---|
 | `VISUAL_INDEX_ENABLED` | `false` | `true` ise görseller arka planda vektöre çevrilir; `requirements-visual.txt` kurulu olmalı |
 | `VISUAL_MODEL` | `google/embeddinggemma-2` | Hugging Face model adı ya da indirilmiş modelin klasörü |
-| `VISUAL_DEVICE` | `cpu` | `cuda` ekran kartını kullanır (CUDA'lı torch gerekir); kart özet modeline bırakılsın diye işlemci |
+| `VISUAL_DEVICE` | `cpu` | `cuda` ekran kartını kullanır (CUDA'lı torch gerekir); kart özet modeline bırakılsın diye işlemci. İşlemcide model float32 yüklenir: model dosyası bfloat16'dır ve bfloat16'yı donanımda desteklemeyen işlemcilerde görsel başına onlarca saniye sürer |
 | `VISUAL_BATCH_SIZE` | `8` | Modele bir seferde verilen resim |
 | `VISUAL_INDEX_BATCH` | `5` | Arka planda bir turda işlenen dosya |
-| `VISUAL_INDEX_INTERVAL_SECONDS` | `120` | İşlenecek dosya kalmayınca yeniden bakma aralığı |
+| `VISUAL_INDEX_INTERVAL_SECONDS` | `120` | İşlenecek dosya kalmayınca yeniden bakma aralığı (yeni yükleme döngüyü beklemeden uyandırır) |
 | `VISUAL_MAX_FILE_BYTES` | 300 MB | Bundan büyük dosyanın görsellerine bakılmaz |
 | `VISUAL_MAX_PAGES` | `30` | Bir PDF'ten vektöre çevrilen en çok sayfa |
 | `VISUAL_MAX_IMAGES` | `40` | Bir belgeden vektöre çevrilen en çok resim |
 | `VISUAL_IMAGE_MAX_SIDE` | `1024` | Resimler modele verilmeden önce uzun kenarı bu kadar piksele küçültülür |
 | `VISUAL_VIDEO_INTERVAL_SECONDS` | `5` | Videodan kaç saniyede bir kare alınacağı |
 | `VISUAL_VIDEO_MAX_FRAMES` | `60` | Bir videodan en çok kare; uzun videolarda aralık buna göre büyür |
+| `VISUAL_SEARCH_WAIT_SECONDS` | `30` | Görsel aramada yeni yüklenmiş dosya henüz taranmadıysa taranması en çok bu kadar beklenir (0: beklenmez) |
+| `VISUAL_SEARCH_WAIT_FILES` | `5` | Bundan çok dosya taranmayı bekliyorsa (ilk tarama sürüyor) aramada beklenmez |
 
 ## Uygulamadan bağlanma
 
@@ -290,6 +304,38 @@ Daha önce başka modelle yazılmış özetler değişmez; yeni özetler Gemma 4
 - Hata kodları: 415 desteklenmeyen tür, 413 çok büyük, 422 metin çıkarılamadı ya da dosya bozuk, 423 parola gerekli
   veya yanlış, 402 Plus gerekli ya da ücretsiz hak doldu, 503 model ayarlanmamış, 502 model yanıt vermedi.
 
+## Ses özetleme
+
+Ders, toplantı kaydı ve sesli mesaj gibi ses dosyaları iki adımda özetlenir: Whisper konuşmayı yazıya çevirir, özet
+modeli (Gemma 4 26B A4B) bu metni özetler. İkisi de bu bilgisayarda çalışır; ses hiçbir yere gönderilmez.
+
+### Whisper'ı kurma
+
+```powershell
+.venv\Scripts\python -m pip install -r requirements-speech.txt
+.venv\Scripts\python -m scripts.whisper_check
+```
+
+İkinci komut modeli bir kez indirir (yaklaşık 1,6 GB, Hugging Face önbelleğine) ve açılıp açılmadığına bakar. Bir ses
+dosyası verilirse onu yazıya çevirip süreyi de yazar: `python -m scripts.whisper_check C:\ses\ders.m4a`. `.env`'e bir şey
+eklemek gerekmez. Kurulum yapılmazsa backend yine çalışır; ses özeti 503 döner.
+
+### Ses nasıl özetlenir
+
+1. Uygulama öteki dosyalarla aynı ucu çağırır: `POST /files/{id}/summary`.
+2. Backend Whisper'ı ayrı bir süreçte başlatır (`app/speech_worker.py`) ve sesi ona verir. Ayrı süreç olmasının nedeni:
+   `ctranslate2` ile görsel aramanın kullandığı `torch` Windows'ta aynı OpenMP kütüphanesini getirir ve aynı süreçte
+   çakışabilir. Whisper'ın kullandığı bellek (en çok yaklaşık 2,6 GB) iş bitince geri verilir; iptal edilen iş hemen durur.
+3. Ses seviyesi dengelenir: uzaktan alınmış ders kaydında kısık kalan konuşma yükseltilir, yoksa sessizlik sanılıp
+   atlanır. Kayıt 10 dakikalık parçalarla işlenir; parçalar en sessiz yerden kesilir. Sessiz bölümler atlanır (Silero VAD),
+   çünkü Whisper sessizlikte olmayan cümleler yazabilir. Dil kayıttan anlaşılır.
+4. Metin `file_texts` tablosuna yazılır: dosya, içinde söylenen kelimelerle de aranabilir ve özet yeniden istenirse
+   Whisper bir daha çalışmaz.
+5. Metin, uzun belgeler gibi parça parça özetlenir; özet "Bu ses kaydı …" diye başlar.
+
+Desteklenen biçimler: MP3, M4A, AAC, WAV, OGG, OPUS (WhatsApp sesli mesajları), FLAC, AMR, WMA, AIFF. Aynı anda tek kayıt
+çevrilir. Konuşma yoksa ya da dosya bozuksa 422 döner.
+
 ## Planlar ve sınırlar
 
 | | Free | Plus |
@@ -340,6 +386,7 @@ Yükleme üç adımdır: `POST /files/init` → uygulama dosyayı imzalı adrese
 - İçi aranan türler: düz metin ve kod dosyaları, PDF, Word (`.docx`, `.doc`), Excel (`.xlsx`, `.xlsm`, `.xltx`,
   `.xltm`, eski `.xls`, `.xlt`), PowerPoint (`.pptx`, `.ppsx`, `.potx` ve makrolu halleri, eski `.ppt`, `.pps`, `.pot`),
   OpenDocument (`.odt`, `.ods`, `.odp`), RTF, HTML ve EPUB. Parolalı ve taranmış dosyaların yalnızca adı aranır.
+  Özetlenmiş ses dosyalarında söylenen kelimeler de aranır.
 - Excel ve PowerPoint dosyaları özetteki okuyucularla okunur ([Nasıl çalışır](#nasıl-çalışır)). Excel'de sayfa adları,
   hücre yazıları, sayılar ve tarihler (`2026-11-28`) aranır; formüllerin son hesaplanan sonucu alınır. PowerPoint'te
   slayt yazıları, tablolar ve konuşmacı notları aranır.
@@ -400,7 +447,7 @@ Yükleme üç adımdır: `POST /files/init` → uygulama dosyayı imzalı adrese
 "Köpek olan dosyaları getir" gibi aramalar için dosyalardaki görseller vektöre çevrilip `file_vectors` tablosuna yazılır.
 Model (EmbeddingGemma 2, Google, Apache 2.0) metni ve görseli aynı uzaya çevirir: "köpek" sorgusunun vektörü köpek
 görünen parçaların vektörlerine yakın düşer. Model backend'in içinde, bu bilgisayarda çalışır; dosyalar dışarı gönderilmez.
-Bu aşamada yalnızca vektörler üretilir; bunları kullanan arama ucu sonraki aşamada eklenecek.
+Vektörleri asistanın görsel araması kullanır ([Arama ve doğrulama](#arama-ve-doğrulama)).
 
 | Tür | Vektöre çevrilenler | `kind` / `position` |
 |---|---|---|
@@ -446,6 +493,9 @@ Okunan resim türleri:
   dosyalar sonraki turda yeniden denenir.
 - Dosyalar en yenisinden başlayarak, her turda `VISUAL_INDEX_BATCH` tane işlenir; çöpteki dosyalara bakılmaz. Dosya
   kalıcı silinince vektörleri de silinir.
+- Yükleme bitince (`POST /files/{id}/complete`) tarama döngüsü `VISUAL_INDEX_INTERVAL_SECONDS` beklemeden uyandırılır;
+  yeni dosya birkaç saniye içinde taranır (resim hemen, çok sayfalı PDF ve video daha uzun). Döngü o sırada başka bir
+  dosyayı işliyorsa o tur bitince yeni dosyaya geçer.
 
 ### Kurulum
 
@@ -482,6 +532,63 @@ modeli bir kez indirip `VISUAL_MODEL`'e klasörünü yazın.
 - Model işlemcide çalışır; resim başına kabaca 0,3-0,5 sn sürer (kesin süre işlemciye bağlı, ölçülmedi). Ekran kartı
   özet modeline kalır. Model RAM'de yaklaşık 3 GB yer tutar (özet modeliyle birlikte ~20 GB).
 - Görsel arama kapalıyken (`false`) tablo boş kalır, model paketleri gerekmez.
+
+### Arama ve doğrulama
+
+Asistan "köpek olan fotoğraflar" gibi bir soruda `GET /assistant/visual?q=köpek&kind=image` ucunu çağırır:
+
+1. Sorgu aynı modelle (EmbeddingGemma 2, sorgu istemiyle) vektöre çevrilir.
+2. pgvector'ın HNSW dizininden en yakın `VISUAL_SEARCH_CANDIDATES` (200) parça okunur; her dosyanın en benzer parçası
+   alınır. Asistanın süzgeçleri (tür, tarih, özet, favori) burada da uygulanır; çöpteki dosyalar sayılmaz.
+3. **Doğrulama:** ilk `VISUAL_VERIFY_COUNT` (8) adayın görseli (resim, PDF sayfası, belgedeki resim ya da video karesi,
+   indekslemedeki gibi yeniden çıkarılır) görsel okuyabilen modele (`LLM_BASE_URL`, Gemma 4 26B + mmproj) gösterilip
+   "Bu görselde “köpek” görünüyor mu, ya da görsel “köpek” ile ilgili mi? Yalnızca EVET ya da HAYIR yaz." diye sorulur.
+   HAYIR denenler çıkarılır; cevap alınamayanlar (model kapalı, dosya okunamadı) doğrulanmamış olarak kalır.
+   Modele sorulmayan adaylar (9. sıradan sonrakiler) gösterilmez.
+4. Cevapta her dosyanın eşleşen parçası (`kind`, `position`: sayfa no, belgedeki sıra ya da video saniyesi), benzerliği
+   (`score`) ve modelin onayı (`verified`) gelir. `pending`, süzgeçlere uyan ama görselleri henüz taranmamış dosya
+   sayısıdır; uygulama bunu not olarak gösterir.
+
+Yükleyip hemen sorulunca da bulunsun diye: süzgeçlere uyan dosyalardan son 10 dakikada yüklenmiş olanlar henüz
+taranmadıysa (ve bekleyen dosya `VISUAL_SEARCH_WAIT_FILES` tanesini geçmiyorsa) arama tarama döngüsünü uyandırır ve
+taranmalarını en çok `VISUAL_SEARCH_WAIT_SECONDS` bekler; sorgu vektörü ondan sonra hesaplanır. Daha eski taranmamış
+dosyalar (ör. depolamaya ulaşılamadığı için sonraki turu bekleyenler) aramayı bekletmez.
+
+- Doğrulama aday başına birkaç saniye sürer (model özet işindeyse sırasını bekler); uygulama bu ucu uzun zaman aşımlı
+  istemciyle çağırır. Model, backend açılırken arka planda yüklenir; yüklenmeden gelen ilk arama onu bekler. Kapatmak için `VISUAL_VERIFY_ENABLED=false` ya da istekte `verify=false`; o zaman en benzer ilk
+  `limit` dosya döner.
+- `VISUAL_SEARCH_MIN_SCORE` (varsayılan 0) bundan düşük benzerlikteki parçaları atar. EmbeddingGemma 2'nin metin-görsel
+  benzerlik ölçeği bu projede ölçülmedi; sınır koymadan önce kendi dosyalarınızda `score` değerlerine bakın.
+- Görsel arama kapalıysa (`VISUAL_INDEX_ENABLED=false`) ya da model yüklenemezse uç 503 döner; uygulama o zaman yalnızca
+  ad ve yazı sonuçlarını gösterir.
+
+## Asistan (sohbet)
+
+Uygulamanın ana ekranındaki sağ alt düğme sohbet ekranını açar. "Son yüklediğim 5 dosya", "PDF'leri göster",
+"resimleri göster", "özet çıkarılmış belgeler", "bu hafta yüklenenler", "en büyük 3 dosya", "kaç PDF'im var" gibi
+sorular sorulur.
+
+- Soruyu **uygulama** çözümler (kurallı, Türkçe ve İngilizce); backend'e yalnızca yapılandırılmış bir sorgu gelir:
+  `GET /assistant/files`. Soru dil modeliyle değil kurallarla anlaşılır; Gemma 4 yalnızca görsel aramada adayları
+  doğrular. Hiçbir şey dışarı gönderilmez.
+- Süzgeçler birlikte kullanılabilir: tür (`kind`, birden çok verilebilir), özeti olan ya da olmayan (`has_summary`),
+  favori (`favorite`), yükleme tarihi aralığı (`since` dahil, `until` hariç), adında ya da içinde geçen kelimeler (`q`).
+- Türler uygulamadaki sınıflandırmayla aynıdır: `image`, `video`, `audio`, `pdf`, `text`, `word`, `excel`,
+  `presentation`, `document`, `archive`, `other`. `document` bütün belge türlerini (PDF, metin, Word, Excel, sunum,
+  RTF / OpenDocument / EPUB) kapsar. Önce MIME türüne bakılır; MIME türü boşsa ya da `application/octet-stream` ise
+  uzantıya.
+- "Özeti olan" dosya, kendisinin ya da aynı içerikli bir kopyasının tamamlanmış özeti olan dosyadır (dosya listesindeki
+  `has_summary` ile aynı).
+- `q` kelimeleri dosya adında herhangi bir yerde ya da çıkarılmış metinde kelime başında geçmelidir (aramadaki
+  kurallarla aynı, [Arama](#arama)).
+- Sıralama: `newest` (varsayılan), `oldest`, `largest`, `smallest`, `name`. Cevapta eşleşen dosyaların sayısı
+  (`total`), toplam boyutu (`total_size`, bayt) ve ilk `limit` tanesi (1-100, varsayılan 10) klasör yoluyla birlikte
+  gelir. Çöpteki ve yüklemesi bitmemiş dosyalar sayılmaz.
+- Soruda bir konu varsa ("köpek olan fotoğraflar", "plaj", "bütçeyle ilgili belgeler") uygulama ad ve yazı aramasıyla
+  birlikte görsel aramayı da (`GET /assistant/visual`) çağırır ve sonuçları birleştirir: önce adı ya da yazısıyla
+  bulunanlar, sonra yalnızca görselinde bulunanlar (eşleşen sayfa ya da video saniyesiyle). "Adında rapor geçen",
+  "içinde fatura yazan" gibi yazıya dair sorularda ve tırnak içindeki kelimelerde görsel arama yapılmaz
+  ([Arama ve doğrulama](#arama-ve-doğrulama)).
 
 ## API uçları
 
@@ -536,6 +643,8 @@ modeli bir kez indirip `VISUAL_MODEL`'e klasörünü yazın.
 | Uç | Ne yapar |
 |---|---|
 | `GET /search?q=&mode=all\|name\|content` | Adlarda, içerikte (tam metin araması, kelime başından) ya da ikisinde arar; vurgulanacak aralıkları ve içerikten bir parça döner |
+| `GET /assistant/files?kind=&has_summary=&favorite=&since=&until=&q=&sort=&limit=` | Asistanın dosya sorgusu: `{total, total_size, files[{file, path}]}` ([Asistan](#asistan-sohbet)) |
+| `GET /assistant/visual?q=&kind=&has_summary=&favorite=&since=&until=&limit=&verify=` | Görsel arama: `{files[{file, path, match{kind, position, score, verified}}], checked, rejected, pending}`; görsel arama kapalıysa 503 ([Arama ve doğrulama](#arama-ve-doğrulama)) |
 | `GET /trash` | Çöp kutusu: `{retention_days, files[], folders[]}`, her öğede kalan gün |
 | `GET /trash/folders/{id}` | Çöpteki bir klasörün içi |
 | `POST /trash/restore` | `{"file_ids"?, "folder_ids"?}` geri yükler |
@@ -598,6 +707,8 @@ $env:TEST_DATABASE_URL = "postgresql+psycopg://postgres:SIFRE@localhost:5432/ark
 | "Dosya depolama şu anda kullanılamıyor" (503) | RustFS çalışmıyor ya da `S3_*` anahtarları yanlış; `scripts.storage_check` ile deneyin |
 | Emülatör çalışıyor, telefon yükleyemiyor | `S3_PUBLIC_ENDPOINT` bilgisayarın IP'si değil, RustFS `0.0.0.0`'a açık değil ya da güvenlik duvarı kapalı |
 | Özet 503 | `LLM_BASE_URL` / `LLM_MODEL` boş |
+| Ses özeti "bu sunucuda kurulu değil" (503) | `requirements-speech.txt` kurulmamış ya da model indirilmemiş; `scripts.whisper_check` ile denetleyin |
+| Ses özeti çok yavaş | İşlemci başka işle dolu olabilir; `WHISPER_THREADS=6` ya da `WHISPER_BEAM_SIZE=1` ile deneyin, daha hızlı ve daha az doğru model için `WHISPER_MODEL=small` |
 | Özet 502 | `llama-server` kapalı, adres ya da `--alias` farklı, ya da model yanıtı `LLM_TIMEOUT_SECONDS`'ı aştı |
 | Migration 0025'te `extension "vector" is not available` | pgvector kurulmamış ([Görsel arama > Kurulum](#kurulum-1)) |
 | Günlükte "Görsel model yüklenemedi" | `requirements-visual.txt` kurulmamış ya da model indirilemedi; dosyalar bekler, düzelince işlenir |
