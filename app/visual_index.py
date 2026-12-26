@@ -11,6 +11,7 @@ için pillow-heif, JPEG XL için pillow-jxl-plugin, SVG / SVGZ için resvg-py, f
 NEF, ARW...) için rawpy kullanılır. EMF / WMF çizimlerini Pillow yalnızca Windows'ta çizebilir. Hareketli resimlerden
 (GIF, APNG, WebP, AVIF) video gibi aralıklarla kare, çok sayfalı TIFF'lerden her sayfa alınır.
 """
+import asyncio
 import bisect
 import contextlib
 import io
@@ -663,6 +664,16 @@ def _check(vector) -> list[float]:
     return values
 
 
+def model_kwargs(device: str) -> dict:
+    """İşlemcide model float32 yüklenir. Model dosyası bfloat16 olduğu için varsayılan bfloat16'dır; bfloat16'yı
+    donanımda desteklemeyen işlemcilerde (ör. i7-13620H) her görsel onlarca saniye sürer."""
+    if device != "cpu":
+        return {}
+    import torch
+
+    return {"dtype": torch.float32}
+
+
 class GemmaEmbedder:
     """EmbeddingGemma 2, sentence-transformers ile. Model ilk kullanımda yüklenir (ilk seferde Hugging Face'ten iner);
     ses kısmı yüklenmez. Aynı anda tek iş yapar."""
@@ -682,7 +693,8 @@ class GemmaEmbedder:
                 from sentence_transformers import SentenceTransformer
 
                 self._model = SentenceTransformer(
-                    self._name, device=self._device, config_kwargs={"audio_config": None}
+                    self._name, device=self._device, config_kwargs={"audio_config": None},
+                    model_kwargs=model_kwargs(self._device),
                 )
             except (ImportError, OSError) as e:
                 raise EmbedderUnavailable(str(e)) from e
@@ -821,3 +833,55 @@ def backfill(db: Session, storage: Storage | None, embedder: Embedder | None, li
         if status is not None:
             done += 1
     return done
+
+
+class Waker:
+    """Arka plandaki görsel tarama döngüsünü beklemeden çalıştırır.
+
+    Döngü normalde VISUAL_INDEX_INTERVAL_SECONDS bekler; yeni dosya yüklenince ya da arama taranmamış dosya bulunca
+    [wake] çağrılır ve döngü hemen yeni tura geçer (en yeni dosyalardan başlar). [wake] her iş parçacığından
+    çağrılabilir. Döngü çalışmıyorsa (testler, görsel arama kapalı) hiçbir şey yapmaz.
+    """
+
+    def __init__(self) -> None:
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._event: asyncio.Event | None = None
+
+    def attach(self, loop: asyncio.AbstractEventLoop) -> None:
+        """Döngü başlarken çağrılır."""
+        self._loop = loop
+        self._event = asyncio.Event()
+
+    def detach(self) -> None:
+        self._loop = None
+        self._event = None
+
+    @property
+    def running(self) -> bool:
+        return self._loop is not None and self._event is not None and not self._loop.is_closed()
+
+    def wake(self) -> None:
+        loop, event = self._loop, self._event
+        if loop is None or event is None:
+            return
+        try:
+            loop.call_soon_threadsafe(event.set)
+        except RuntimeError:  # döngü kapanmış
+            pass
+
+    async def wait(self, timeout: float) -> bool:
+        """En çok [timeout] saniye uyandırılmayı bekler; uyandırıldıysa True."""
+        event = self._event
+        if event is None:
+            await asyncio.sleep(timeout)
+            return False
+        try:
+            await asyncio.wait_for(event.wait(), timeout)
+            return True
+        except TimeoutError:
+            return False
+        finally:
+            event.clear()
+
+
+waker = Waker()

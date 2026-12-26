@@ -541,8 +541,9 @@ class _FakeSentenceTransformer:
     instances: ClassVar[list["_FakeSentenceTransformer"]] = []
     prompts: ClassVar[dict[str, str]] = {}
 
-    def __init__(self, name, device=None, config_kwargs=None):
+    def __init__(self, name, device=None, config_kwargs=None, model_kwargs=None):
         self.name, self.device, self.config_kwargs = name, device, config_kwargs
+        self.model_kwargs = model_kwargs
         self.calls = []
         _FakeSentenceTransformer.instances.append(self)
 
@@ -559,6 +560,10 @@ def fake_sentence_transformers(monkeypatch):
     module = types.ModuleType("sentence_transformers")
     module.SentenceTransformer = _FakeSentenceTransformer
     monkeypatch.setitem(sys.modules, "sentence_transformers", module)
+    # İşlemcide model float32 yüklenir (visual_index.model_kwargs); test için torch'un kendisi gerekmez.
+    torch = types.ModuleType("torch")
+    torch.float32 = "float32"
+    monkeypatch.setitem(sys.modules, "torch", torch)
     return _FakeSentenceTransformer
 
 
@@ -571,6 +576,7 @@ def test_gemma_embedder_loads_once_without_audio(fake_sentence_transformers, mon
     assert embedder.query("köpek") == [1.0] * VECTOR_DIMENSIONS
     [model] = fake_sentence_transformers.instances
     assert (model.name, model.device, model.config_kwargs) == ("google/embeddinggemma-2", "cpu", {"audio_config": None})
+    assert model.model_kwargs == {"dtype": "float32"}
     (inputs, kwargs), (text, query_kwargs) = model.calls
     assert inputs == [{"image": image}, {"image": image}]
     assert kwargs["normalize_embeddings"] is True and kwargs["batch_size"] == 4
