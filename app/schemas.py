@@ -334,3 +334,48 @@ class SearchHitOut(BaseModel):
     name_ranges: list[list[int]] = []
     snippet: str | None = None
     snippet_ranges: list[list[int]] = []
+
+
+class AssistantFileOut(BaseModel):
+    """Asistanın bulduğu bir dosya ve bulunduğu klasörün yolu (kökten; en üstteki dosyada boş)."""
+
+    file: FileOut
+    path: list[str] = []
+
+
+class VisualMatchOut(BaseModel):
+    """Dosyanın sorguya en benzer görsel parçası.
+
+    [kind]: image (resmin kendisi), page (PDF sayfası, [position] sayfa no), embedded (belgedeki resim, [position]
+    sıra), frame (video ya da hareketli resim karesi, [position] saniye). [score] kosinüs benzerliği. [verified] true
+    ise model görselde gördü; null ise modele sorulmadı ya da cevap alınamadı.
+    """
+
+    kind: str
+    position: int | None
+    score: float
+    verified: bool | None
+
+
+class AssistantVisualFileOut(BaseModel):
+    file: FileOut
+    path: list[str] = []
+    match: VisualMatchOut
+
+
+class AssistantVisualOut(BaseModel):
+    """Görsel aramanın sonucu. [checked] modelin baktığı aday, [rejected] "yok" dediği aday, [pending] görselleri henüz
+    taranmamış dosya sayısı."""
+
+    files: list[AssistantVisualFileOut]
+    checked: int
+    rejected: int
+    pending: int
+
+
+class AssistantFilesOut(BaseModel):
+    """Sorguya uyan dosyaların sayısı, toplam boyutu (bayt) ve ilk [limit] tanesi."""
+
+    total: int
+    total_size: int
+    files: list[AssistantFileOut]

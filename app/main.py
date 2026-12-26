@@ -7,10 +7,10 @@ from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app import ai_results, i18n, text_index, visual_index
+from app import ai_results, i18n, text_index, visual_index, visual_search
 from app.config import settings
 from app.db import SessionLocal
-from app.routers import files, folders, me, search, summaries, trash
+from app.routers import assistant, files, folders, me, search, summaries, trash
 from app.storage import StorageError, get_optional_storage
 from app.trash import purge_expired
 
@@ -63,6 +63,11 @@ def run_visual_backfill() -> int:
 
 
 async def _visual_loop() -> None:
+    visual_index.waker.attach(asyncio.get_running_loop())
+    try:
+        await asyncio.to_thread(visual_search.warm_up)
+    except Exception:
+        log.exception("Görsel arama modeli yüklenemedi")
     while True:
         try:
             done = await asyncio.to_thread(run_visual_backfill)
@@ -73,7 +78,8 @@ async def _visual_loop() -> None:
                     continue
         except Exception:
             log.exception("Görseller aramaya eklenemedi")
-        await asyncio.sleep(settings.visual_index_interval_seconds)
+        # Yeni yükleme ya da taranmamış dosya bekleyen bir arama döngüyü beklemeden uyandırır.
+        await visual_index.waker.wait(settings.visual_index_interval_seconds)
 
 
 def fail_unfinished_summaries() -> int:
@@ -96,6 +102,7 @@ async def lifespan(_app: FastAPI):
     try:
         yield
     finally:
+        visual_index.waker.detach()
         for task in tasks:
             task.cancel()
 
@@ -107,6 +114,7 @@ app.include_router(folders.router)
 app.include_router(files.router)
 app.include_router(summaries.router)
 app.include_router(search.router)
+app.include_router(assistant.router)
 app.include_router(trash.router)
 
 
